@@ -90,6 +90,7 @@ class ExplorationMode(BaseMode):
             instruction = (
                 f"You are a drone controller. Your goal is to approach the '{target}'. "
                 "Use the provided image to decide the next move. "
+                "If you see an obstacle blocking the path, command a move to go around it (up, left, or right). "
                 "If you are very close to the target, call 'mission_complete'. "
                 "Otherwise, use 'move' or 'rotate' to get closer. "
                 "Keep movements small (20-40cm)."

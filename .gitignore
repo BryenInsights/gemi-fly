@@ -1,6 +1,10 @@
 # Project management (internal)
 conductor/
 
+# Legacy/old scripts
+old_scripts/
+src/legacy/
+
 # Recordings (large binary files)
 recordings/
 *.mp4

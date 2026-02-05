@@ -1,10 +1,43 @@
 import cv2
 import base64
 import numpy as np
-from src.video_recorder import VideoRecorder
+from typing import TYPE_CHECKING, Tuple
+
+from src.core.config import FRAME
+
+if TYPE_CHECKING:
+    from src.video.recorder import VideoRecorder
+
+
+def is_valid_frame(frame) -> Tuple[bool, str]:
+    """
+    Validate a video frame for recording/processing.
+    Returns (is_valid, reason) tuple.
+    """
+    if frame is None:
+        return False, "frame is None"
+
+    if not isinstance(frame, np.ndarray):
+        return False, "frame is not ndarray"
+
+    if len(frame.shape) < 2:
+        return False, f"invalid shape: {frame.shape}"
+
+    height, width = frame.shape[:2]
+
+    if width < FRAME.MIN_VALID_WIDTH or height < FRAME.MIN_VALID_HEIGHT:
+        return False, f"too small: {width}x{height}"
+
+    # Check for black/blank frame
+    mean_val = np.mean(frame)
+    if mean_val < FRAME.BLACK_THRESHOLD:
+        return False, f"black frame (mean={mean_val:.1f})"
+
+    return True, "valid"
+
 
 class FrameCaptureAdapter:
-    def __init__(self, video_recorder: VideoRecorder):
+    def __init__(self, video_recorder: "VideoRecorder"):
         self.recorder = video_recorder
 
     def get_frame(self):

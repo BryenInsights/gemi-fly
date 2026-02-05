@@ -1,6 +1,6 @@
 import time
 import abc
-from src.drone_controller import DroneController
+from src.drone.controller import DroneController
 from src.ai.client import GeminiClient
 from src.adapters.frame_capture import FrameCaptureAdapter
 

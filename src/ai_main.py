@@ -5,7 +5,7 @@ import sys
 import time
 from dotenv import load_dotenv
 
-from src.drone_controller import DroneController
+from src.drone.controller import DroneController
 from src.ai.client import GeminiClient
 from src.adapters.frame_capture import FrameCaptureAdapter
 from src.modes.exploration import ExplorationMode

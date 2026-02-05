@@ -4,7 +4,7 @@ import numpy as np
 import cv2
 import base64
 from src.adapters.frame_capture import FrameCaptureAdapter
-from src.video_recorder import VideoRecorder
+from src.video.recorder import VideoRecorder
 
 class TestFrameCaptureAdapter:
     @pytest.fixture

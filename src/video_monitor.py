@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from src.core.config import FRAME
+from src.config import FRAME
 
 
 class VideoStreamError(Exception):

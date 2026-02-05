@@ -26,3 +26,7 @@ venv/
 # IDE
 .vscode/
 .idea/
+
+# Coverage reports
+.coverage
+htmlcov/

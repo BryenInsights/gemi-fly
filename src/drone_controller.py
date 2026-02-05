@@ -7,9 +7,9 @@ import cv2
 import time
 import os
 
-from src.core.config import RECORDINGS_FOLDER, DISPLAY_WINDOW_NAME, SAFETY, FRAME
+from .config import RECORDINGS_FOLDER, DISPLAY_WINDOW_NAME, SAFETY, FRAME
 from .flight_stats import FlightStats
-from src.video.recorder import VideoRecorder
+from .video_recorder import VideoRecorder
 from .flight_executor import FlightExecutor
 
 
@@ -298,7 +298,7 @@ class DroneController:
 
         # Update state machine if provided
         if state_machine:
-            from src.core.state_machine import MissionState
+            from .state_machine import MissionState
             state_machine.force_transition(MissionState.EMERGENCY, "emergency landing initiated")
 
         # 2. Acquire lock with timeout to ensure exclusive drone access
@@ -324,7 +324,7 @@ class DroneController:
                     self.stats.track_command('land')
                     print("Emergency landing complete")
                     if state_machine:
-                        from src.core.state_machine import MissionState
+                        from .state_machine import MissionState
                         state_machine.force_transition(MissionState.LANDING, "emergency landing complete")
                     return
                 except Exception as e:
@@ -341,12 +341,12 @@ class DroneController:
                 self.stats.track_command('emergency')
                 print("Emergency motor stop executed")
                 if state_machine:
-                    from src.core.state_machine import MissionState
+                    from .state_machine import MissionState
                     state_machine.force_transition(MissionState.ERROR, "emergency motor stop used")
             except Exception as e:
                 print(f"Emergency motor stop also failed: {e}")
                 if state_machine:
-                    from src.core.state_machine import MissionState
+                    from .state_machine import MissionState
                     state_machine.force_transition(MissionState.ERROR, f"all landing attempts failed: {e}")
         finally:
             # 3. Release lock if we acquired it

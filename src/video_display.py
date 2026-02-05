@@ -9,8 +9,8 @@ import threading
 import numpy as np
 from typing import Callable, Optional
 
-from src.core.config import VIDEO, FRAME
-from src.adapters.frame_capture import is_valid_frame
+from .config import VIDEO, FRAME
+from .adapters.frame_capture import is_valid_frame
 
 
 class VideoDisplay:

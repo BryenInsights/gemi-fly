@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.core.logger import get_logger
+from src.logger import get_logger
 from src.web.broadcaster import ConnectionManager, DashboardBroadcaster
 
 log = get_logger(__name__)

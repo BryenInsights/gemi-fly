@@ -18,15 +18,15 @@ import asyncio
 from typing import Optional
 from dotenv import load_dotenv
 
-from src.drone.controller import DroneController
+from src.drone_controller import DroneController
 from src.ai.client import GeminiClient
 from src.adapters.frame_capture import FrameCaptureAdapter
-from src.drone.command_executor import CommandExecutor
-from src.drone.safety_guard import SafetyGuard
-from src.core.state_machine import StateMachine, MissionState
-from src.core.error_handler import ErrorHandler, RecoveryAction
+from src.command_executor import CommandExecutor
+from src.safety_guard import SafetyGuard
+from src.state_machine import StateMachine, MissionState
+from src.error_handler import ErrorHandler, RecoveryAction
 from src.modes.registry import ModeRegistry
-from src.core.logger import get_logger
+from src.logger import get_logger
 
 # Import modes to trigger registration
 from src.modes import exploration  # noqa: F401
@@ -140,7 +140,7 @@ def run_mission_thread(
         state_machine.transition(MissionState.TAKEOFF, "mission start")
         executor.takeoff()
         # Wait for IMU stabilization before movement commands (prevents "Not joystick" errors)
-        from src.core.config import SAFETY
+        from src.config import SAFETY
         log.info(f"Waiting {SAFETY.POST_TAKEOFF_COMMAND_DELAY}s for post-takeoff stabilization...")
         time.sleep(SAFETY.POST_TAKEOFF_COMMAND_DELAY)
 

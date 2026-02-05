@@ -8,8 +8,8 @@ import time
 from datetime import datetime
 from threading import Thread, Event
 
-from src.core.config import RECORDINGS_FOLDER, VIDEO_CODEC, VIDEO_FPS
-from src.adapters.frame_capture import is_valid_frame
+from .config import RECORDINGS_FOLDER, VIDEO_CODEC, VIDEO_FPS
+from .adapters.frame_capture import is_valid_frame
 
 
 class VideoRecorder:

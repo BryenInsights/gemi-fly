@@ -10,7 +10,7 @@ import time
 
 from .logger import get_logger
 from .state_machine import StateMachine, MissionState
-from src.drone.command_executor import ConnectionLostError
+from .command_executor import ConnectionLostError
 from .config import SAFETY
 
 log = get_logger(__name__)

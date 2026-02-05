@@ -4,8 +4,8 @@ Prevents dangerous operations and enforces flight limits.
 """
 
 from typing import Tuple, Optional
-from src.core.config import SAFETY
-from src.core.logger import get_logger
+from .config import SAFETY
+from .logger import get_logger
 
 log = get_logger(__name__)
 

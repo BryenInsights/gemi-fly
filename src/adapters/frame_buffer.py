@@ -9,7 +9,7 @@ from typing import List, Optional
 from collections import deque
 
 from .frame_capture import FrameCaptureAdapter
-from src.core.logger import get_logger
+from src.logger import get_logger
 
 log = get_logger(__name__)
 

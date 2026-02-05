@@ -10,7 +10,7 @@ from typing import List, Optional, Any
 from dataclasses import dataclass, asdict
 from fastapi import WebSocket
 
-from src.core.logger import get_logger
+from src.logger import get_logger
 
 log = get_logger(__name__)
 

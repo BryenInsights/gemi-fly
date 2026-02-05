@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tello Gemini Inspector</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="dashboard">
+        <!-- Header -->
+        <header class="header">
+            <h1>Tello Gemini Inspector</h1>
+            <div class="connection-status" id="connectionStatus">
+                <span class="status-dot disconnected"></span>
+                <span>Disconnected</span>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Left Column: Video Feed -->
+            <section class="video-section">
+                <div class="video-container">
+                    <canvas id="videoCanvas" width="960" height="720"></canvas>
+                    <div class="video-overlay" id="videoOverlay">
+                        <span>Waiting for video stream...</span>
+                    </div>
+                </div>
+
+                <!-- Control Buttons -->
+                <div class="controls">
+                    <button class="btn btn-primary" id="btnStart" disabled>
+                        <span class="btn-icon">&#9658;</span> Start
+                    </button>
+                    <button class="btn btn-secondary" id="btnPause" disabled>
+                        <span class="btn-icon">&#10074;&#10074;</span> Pause
+                    </button>
+                    <button class="btn btn-warning" id="btnLand" disabled>
+                        <span class="btn-icon">&#9660;</span> Land
+                    </button>
+                    <button class="btn btn-danger" id="btnEmergency">
+                        <span class="btn-icon">&#9888;</span> E-Stop
+                    </button>
+                </div>
+
+                <!-- Target Input -->
+                <div class="target-input">
+                    <label for="targetInput">Target:</label>
+                    <input type="text" id="targetInput" value="red bottle" placeholder="What should the drone find?">
+                    <select id="modeSelect">
+                        <option value="exploration">Exploration</option>
+                    </select>
+                </div>
+            </section>
+
+            <!-- Right Column: Info Panels -->
+            <aside class="info-panels">
+                <!-- Perception Panel -->
+                <div class="panel perception-panel">
+                    <h2>AI Perception</h2>
+                    <div class="perception-content">
+                        <div class="perception-row">
+                            <span class="label">Target:</span>
+                            <span class="value" id="percTarget">-</span>
+                        </div>
+                        <div class="perception-row">
+                            <span class="label">Visible:</span>
+                            <span class="value" id="percVisible">
+                                <span class="indicator indicator-off"></span>
+                            </span>
+                        </div>
+                        <div class="perception-row">
+                            <span class="label">Confidence:</span>
+                            <div class="progress-bar">
+                                <div class="progress-fill" id="percConfidence" style="width: 0%"></div>
+                            </div>
+                            <span class="value" id="percConfidenceText">0%</span>
+                        </div>
+                        <div class="perception-row">
+                            <span class="label">Distance:</span>
+                            <div class="progress-bar">
+                                <div class="progress-fill progress-size" id="percSize" style="width: 0%"></div>
+                            </div>
+                            <span class="value" id="percSizeText">-</span>
+                        </div>
+                        <div class="perception-row">
+                            <span class="label">Obstacle:</span>
+                            <span class="value" id="percObstacle">
+                                <span class="indicator indicator-off"></span>
+                            </span>
+                        </div>
+
+                        <!-- Position Indicator -->
+                        <div class="position-indicator">
+                            <h3>Target Position</h3>
+                            <div class="position-grid">
+                                <div class="position-dot" id="positionDot"></div>
+                                <div class="position-crosshair"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Telemetry Panel -->
+                <div class="panel telemetry-panel">
+                    <h2>Telemetry</h2>
+                    <div class="telemetry-content">
+                        <div class="telemetry-row">
+                            <span class="label">Battery:</span>
+                            <div class="progress-bar battery-bar">
+                                <div class="progress-fill" id="telBattery" style="width: 0%"></div>
+                            </div>
+                            <span class="value" id="telBatteryText">--%</span>
+                        </div>
+                        <div class="telemetry-row">
+                            <span class="label">Altitude:</span>
+                            <span class="value" id="telAltitude">-- cm</span>
+                        </div>
+                        <div class="telemetry-row">
+                            <span class="label">Temperature:</span>
+                            <span class="value" id="telTemp">--&deg;C</span>
+                        </div>
+                        <div class="telemetry-row">
+                            <span class="label">Status:</span>
+                            <span class="value status-badge" id="telStatus">IDLE</span>
+                        </div>
+                        <div class="telemetry-row">
+                            <span class="label">Phase:</span>
+                            <span class="value" id="telPhase">- (0/0)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Mission Log -->
+                <div class="panel log-panel">
+                    <h2>Mission Log</h2>
+                    <div class="log-content" id="missionLog">
+                        <div class="log-entry log-info">
+                            <span class="log-time">--:--:--</span>
+                            <span class="log-message">Dashboard ready. Connect drone to begin.</span>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

@@ -108,11 +108,12 @@ class CommandExecutor:
 
     def heartbeat(self) -> Optional[int]:
         """
-        Send keepalive to prevent motor-stop timeout, plus battery check.
+        Send keepalive to prevent motor-stop timeout via battery query.
 
-        The Tello auto-lands after 15 seconds without motor commands.
-        get_battery() is a status query that does NOT reset this timeout.
-        send_keepalive() is the correct method to prevent auto-landing.
+        The Tello auto-lands after 15 seconds without UDP communication.
+        query_battery() sends a recognized command that resets the timeout
+        and returns useful telemetry (cleaner than send_keepalive which
+        triggers "unknown command" warnings).
 
         Returns:
             Battery percentage if check succeeded, None if lock was busy or check failed.
@@ -120,10 +121,9 @@ class CommandExecutor:
         if not self._lock.acquire(blocking=False):
             return None  # Lock is held by another command
         try:
-            # CRITICAL: send_keepalive() resets the 15-second motor timeout
-            self.tello.send_keepalive()
-            # Also get battery for monitoring
-            battery = self.tello.get_battery()
+            # query_battery() sends "battery?" command - drone recognizes it,
+            # resets communication timeout, and returns battery level
+            battery = self.tello.query_battery()
             return battery
         except Exception as e:
             log.warning(f"Heartbeat failed: {e}")

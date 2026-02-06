@@ -127,18 +127,18 @@ class TestApproachController:
 
     def test_small_rotation_clamps_to_minimum(self):
         """Rotations above skip threshold but below min should clamp to min_rotation."""
-        # Default Kp=25, deadband=0.08, skip_threshold=3.0, min_rotation=15
+        # Default Kp=25, deadband=0.08, skip_threshold=3.0, min_rotation=10
         # offset=0.34 gives raw_rotation=8.5° which is > skip_threshold but < min_rotation
         perception = TargetPerception(
             target_visible=True,
-            horizontal_offset=0.34,  # raw=8.5°, above skip (3°), below min (15°)
+            horizontal_offset=0.34,  # raw=8.5°, above skip (3°), below min (10°)
             relative_size=0.3,
             confidence=0.8
         )
         output = self.controller.compute(perception)
 
-        # Should clamp to min_rotation (15°), not skip
-        assert abs(output.rotate_degrees) == 15
+        # Should clamp to min_rotation (10°), not skip
+        assert abs(output.rotate_degrees) == 10
         assert output.rotate_degrees > 0  # Positive offset = clockwise
     
     # --- Forward Movement Tests ---
@@ -172,13 +172,13 @@ class TestApproachController:
         perception_far = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            relative_size=0.1,  # far
+            relative_size=0.3,  # far - (1-0.3)*100=70 clamped to max_forward
             confidence=0.8
         )
         perception_close = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            relative_size=0.4,  # closer
+            relative_size=0.55,  # closer - (1-0.55)*100=45 not clamped
             confidence=0.8
         )
         

@@ -50,7 +50,7 @@ class AIConfig:
     # SDK expects timeout in MILLISECONDS (not seconds)
     API_TIMEOUT_MS: int = 60_000  # 60 seconds for client-level timeout
     API_MULTI_FRAME_TIMEOUT_MS: int = 120_000  # 120 seconds for multi-frame analysis
-    PERCEPTION_TIMEOUT_SEC: int = 30  # Timeout for individual perception calls (ThreadPool)
+    PERCEPTION_TIMEOUT_SEC: int = 45  # Timeout for perception calls (must exceed retry time: 2s backoff + ~40s API)
     MAX_STEPS_PER_MODE: int = 20
     DEFAULT_MOVE_DISTANCE: int = 30  # Default move distance in cm
     DEFAULT_ROTATION_ANGLE: int = 45  # Default rotation in degrees

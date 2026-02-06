@@ -96,3 +96,64 @@ DEFAULT_FRAME_ANALYSIS = FrameAnalysisResult(
     confidence=0.0,
     description=""
 )
+
+
+class ApproachStep(BaseModel):
+    """Single step in approach sequence."""
+    action: str = Field(
+        description="Movement action: 'forward', 'rotate_cw', or 'rotate_ccw'"
+    )
+    value: int = Field(
+        ge=1,
+        le=200,
+        description="Distance in cm for forward, degrees for rotation"
+    )
+
+
+class ApproachPlan(BaseModel):
+    """
+    Gemini Pro approach planning output.
+
+    Generated while drone is landed - contains pre-planned approach
+    sequence based on target analysis from a single frame.
+    """
+    target_visible: bool = Field(
+        description="True if the target is visible in the analyzed frame"
+    )
+    horizontal_offset: float = Field(
+        default=0.0,
+        ge=-1.0,
+        le=1.0,
+        description="Target horizontal position: -1=far left, 0=centered, +1=far right"
+    )
+    estimated_distance_cm: int = Field(
+        default=100,
+        ge=20,
+        le=500,
+        description="Estimated distance to target based on apparent size in frame"
+    )
+    approach_steps: list[ApproachStep] = Field(
+        default_factory=list,
+        description="Sequence of movement steps to reach the target"
+    )
+    confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in distance estimate and approach plan"
+    )
+    reasoning: str = Field(
+        default="",
+        description="Brief explanation of distance estimate and plan rationale"
+    )
+
+
+# Default approach plan when parsing fails
+DEFAULT_APPROACH_PLAN = ApproachPlan(
+    target_visible=False,
+    horizontal_offset=0.0,
+    estimated_distance_cm=100,
+    approach_steps=[],
+    confidence=0.0,
+    reasoning=""
+)

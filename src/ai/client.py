@@ -8,7 +8,8 @@ from google import genai
 from google.genai import types, errors as genai_errors
 from .perception import (
     TargetPerception, DEFAULT_PERCEPTION,
-    FrameAnalysisResult, DEFAULT_FRAME_ANALYSIS
+    FrameAnalysisResult, DEFAULT_FRAME_ANALYSIS,
+    ApproachPlan, DEFAULT_APPROACH_PLAN
 )
 from src.logger import get_logger
 from src.config import AI, VIDEO
@@ -120,8 +121,11 @@ Guidelines for the values:
         for attempt in range(self.max_retries + 1):
             try:
                 if attempt > 0:
-                    backoff = 2 ** attempt  # Exponential backoff: 2s, 4s
-                    log.info(f"Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    # Use longer backoff for server errors (503) to allow recovery
+                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
+                    backoff = base_backoff ** attempt  # 4s, 16s for server errors vs 2s, 4s
+                    timestamp = datetime.now().strftime("%H:%M:%S")
+                    log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
 
                 # Use streaming for faster response (start receiving immediately)
@@ -231,8 +235,11 @@ Guidelines:
         for attempt in range(self.max_retries + 1):
             try:
                 if attempt > 0:
-                    backoff = 2 ** attempt
-                    log.info(f"Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    # Use longer backoff for server errors (503) to allow recovery
+                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
+                    backoff = base_backoff ** attempt  # 4s, 16s for server errors vs 2s, 4s
+                    timestamp = datetime.now().strftime("%H:%M:%S")
+                    log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
 
                 # Use streaming for multi-frame analysis to avoid server timeouts
@@ -293,4 +300,118 @@ Guidelines:
                 return DEFAULT_FRAME_ANALYSIS
 
         return DEFAULT_FRAME_ANALYSIS
+
+    def plan_approach(self, frame_data: bytes, target: str) -> ApproachPlan:
+        """
+        Use Gemini 3 Pro to analyze target frame and plan approach.
+
+        Called while drone is landed - no timeout pressure. Uses ThinkingConfig
+        to enable deeper reasoning for distance estimation.
+
+        Args:
+            frame_data: JPEG image bytes of frame containing target
+            target: Description of what to approach
+
+        Returns:
+            ApproachPlan with estimated distance and pre-planned approach steps
+        """
+        # Early validation
+        if not frame_data or len(frame_data) < 1000:
+            log.warning(f"Skipping plan_approach: invalid frame data (size={len(frame_data) if frame_data else 0})")
+            return DEFAULT_APPROACH_PLAN
+
+        # Save frame for debugging
+        self._save_debug_frame(frame_data, "approach_planning")
+
+        pro_model_id = "gemini-3-pro-preview"
+        image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
+
+        prompt = f"""Analyze this drone camera frame showing '{target}'.
+
+Tasks:
+1. Estimate distance to target based on apparent size in the frame
+2. Note if target is left/right of center (horizontal_offset)
+3. Plan approach sequence for the drone
+
+Distance estimation guidelines (based on object size in frame):
+- Very small (< 5% of frame): 300-500 cm away
+- Small (5-15% of frame): 150-300 cm away
+- Medium (15-30% of frame): 80-150 cm away
+- Large (30%+ of frame): 20-80 cm away
+
+Approach planning rules:
+- Forward movements: 30-50cm per step (max 60cm)
+- Rotation corrections: 10-30 degrees if target is off-center
+- Stop when estimated 30-50cm from target
+- Plan 2-5 steps total
+- Use 'rotate_cw' for clockwise, 'rotate_ccw' for counter-clockwise
+
+Think carefully about the target's apparent size before estimating distance.
+Output ONLY valid JSON matching the schema."""
+
+        _last_error = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                if attempt > 0:
+                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
+                    backoff = base_backoff ** attempt
+                    timestamp = datetime.now().strftime("%H:%M:%S")
+                    log.info(f"[{timestamp}] plan_approach retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    time.sleep(backoff)
+
+                # Use Gemini 3 Pro with ThinkingConfig for better spatial reasoning
+                log.info(f"Calling {pro_model_id} for approach planning...")
+                response = self.client.models.generate_content_stream(
+                    model=pro_model_id,
+                    contents=[image_part, prompt],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ApproachPlan.model_json_schema(),
+                        thinking_config=types.ThinkingConfig(
+                            thinking_budget=1024  # Allow reasoning tokens for distance estimation
+                        )
+                    )
+                )
+
+                # Drain stream to get full response
+                chunks = []
+                for chunk in response:
+                    if chunk.text:
+                        chunks.append(chunk.text)
+                full_text = "".join(chunks)
+
+                log.debug(f"Raw Gemini Pro approach plan response: {full_text[:500] if full_text else '(empty)'}")
+
+                if not full_text.strip():
+                    log.warning("Gemini Pro returned empty response for approach planning")
+                    if attempt < self.max_retries:
+                        continue
+                    return DEFAULT_APPROACH_PLAN
+
+                plan = ApproachPlan.model_validate_json(full_text)
+                log.ai_decision(f"Approach plan: visible={plan.target_visible}, "
+                              f"distance={plan.estimated_distance_cm}cm, "
+                              f"steps={len(plan.approach_steps)}, "
+                              f"conf={plan.confidence:.2f}")
+                log.info(f"Plan reasoning: {plan.reasoning}")
+                return plan
+
+            except genai_errors.ClientError as e:
+                log.warning(f"Gemini client error during approach planning: {e}")
+                return DEFAULT_APPROACH_PLAN
+            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
+                _last_error = e
+                log.warning(f"Gemini API error during approach planning (attempt {attempt + 1}): {e}")
+                if attempt < self.max_retries:
+                    continue
+                log.error(f"Approach planning failed after {self.max_retries + 1} attempts")
+                return DEFAULT_APPROACH_PLAN
+            except json.JSONDecodeError as e:
+                log.error(f"Invalid JSON from Gemini approach planning: {e}")
+                return DEFAULT_APPROACH_PLAN
+            except Exception as e:
+                log.warning(f"Approach planning failed: {e}")
+                return DEFAULT_APPROACH_PLAN
+
+        return DEFAULT_APPROACH_PLAN
 

@@ -19,14 +19,14 @@ class ControllerConfig:
     # Rotation control
     Kp_rotation: float = 25.0       # degrees per unit offset (offset * Kp = rotation)
     deadband: float = 0.08          # ignore horizontal offsets smaller than this
-    min_rotation: int = 15          # minimum rotation command (Tello SDK unreliable below ~15°)
+    min_rotation: int = 10          # minimum rotation command (Tello SDK unreliable below ~10°)
     max_rotation: int = 45          # maximum rotation per step
     skip_rotation_threshold: float = 3.0  # skip rotation if raw value < this (don't clamp tiny corrections up)
     
     # Forward movement control
-    Kp_forward: float = 40.0        # cm per (1 - relative_size)
+    Kp_forward: float = 100.0       # cm per (1 - relative_size) - higher for fewer steps
     min_forward: int = 20           # minimum forward command (cm)
-    max_forward: int = 60           # maximum forward per step
+    max_forward: int = 60           # maximum forward per step (gentler approach)
     
     # Completion criteria (code-controlled, not LLM)
     completion_size: float = 0.5    # relative_size >= this means "close enough"

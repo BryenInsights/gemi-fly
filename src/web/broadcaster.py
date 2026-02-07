@@ -180,64 +180,38 @@ class DashboardBroadcaster:
         """Send report data to the dashboard."""
         await self.manager.broadcast_json("report_data", data)
 
-    # Sync wrappers for use from drone threads
-    def send_frame_sync(self, frame_base64: str):
-        """Thread-safe sync wrapper for send_frame."""
+    # Sync wrappers for use from drone threads (fire-and-forget)
+    def _sync_bridge(self, async_method, *args, **kwargs):
+        """Thread-safe fire-and-forget bridge from sync to async."""
         if self._loop:
             asyncio.run_coroutine_threadsafe(
-                self.send_frame(frame_base64), self._loop
+                async_method(*args, **kwargs), self._loop
             )
+
+    def send_frame_sync(self, frame_base64: str):
+        self._sync_bridge(self.send_frame, frame_base64)
 
     def send_perception_sync(self, perception: dict):
-        """Thread-safe sync wrapper for send_perception."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_perception(perception), self._loop
-            )
+        self._sync_bridge(self.send_perception, perception)
 
     def send_telemetry_sync(self, telemetry: dict):
-        """Thread-safe sync wrapper for send_telemetry."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_telemetry(telemetry), self._loop
-            )
+        self._sync_bridge(self.send_telemetry, telemetry)
 
     def send_status_sync(self, state: str, phase: str, step: int = 0,
                          max_steps: int = 0, target: str = ""):
-        """Thread-safe sync wrapper for send_status."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_status(state, phase, step, max_steps, target), self._loop
-            )
+        self._sync_bridge(self.send_status, state, phase, step, max_steps, target)
 
     def send_log_sync(self, message: str, level: str = "INFO"):
-        """Thread-safe sync wrapper for send_log."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_log(message, level), self._loop
-            )
+        self._sync_bridge(self.send_log, message, level)
 
     def send_ai_result_sync(self, result_type: str, summary: str, data: dict):
-        """Thread-safe sync wrapper for send_ai_result."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_ai_result(result_type, summary, data), self._loop
-            )
+        self._sync_bridge(self.send_ai_result, result_type, summary, data)
 
     def send_ai_activity_sync(self, status: str, operation: str, model: str,
                               description: str, latency_ms: float = 0,
                               call_index: int = 0):
-        """Thread-safe sync wrapper for send_ai_activity."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_ai_activity(
-                    status, operation, model, description, latency_ms, call_index
-                ), self._loop
-            )
+        self._sync_bridge(self.send_ai_activity, status, operation, model,
+                          description, latency_ms, call_index)
 
     def send_report_data_sync(self, data: dict):
-        """Thread-safe sync wrapper for send_report_data."""
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self.send_report_data(data), self._loop
-            )
+        self._sync_bridge(self.send_report_data, data)

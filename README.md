@@ -1,0 +1,143 @@
+# Tello Gemini Inspector
+
+An AI-driven autonomous drone inspection system powered by **Google Gemini 3**. The drone explores environments, locates targets, and generates visual inspection reports — all controlled by multimodal AI reasoning over live video.
+
+Built for the **Gemini 3 API Hackathon**.
+
+## Gemini 3 Features Used
+
+| Feature | Model | How It's Used |
+|---------|-------|---------------|
+| **Multimodal Vision** | gemini-3-flash-preview | Analyzes live 640×480 video frames to detect objects, estimate positions, and classify scenes in real time |
+| **Structured Output** | gemini-3-flash-preview | Returns Pydantic-validated JSON for reliable command extraction — no fragile regex parsing |
+| **Extended Thinking** | gemini-3-pro-preview | Strategic approach planning with chain-of-thought reasoning for complex spatial navigation |
+| **Dual-Model Architecture** | Both | Flash handles fast perception loops; Pro handles deliberate planning — optimizing for both speed and accuracy |
+
+## Architecture
+
+```mermaid
+graph TB
+    subgraph Drone["DJI Tello"]
+        CAM[Camera 720p]
+        IMU[IMU / Telemetry]
+    end
+
+    subgraph Core["Control System"]
+        DC[DroneController]
+        CE[CommandExecutor]
+        SG[SafetyGuard]
+        SM[StateMachine]
+    end
+
+    subgraph AI["Gemini AI Layer"]
+        FLASH["gemini-3-flash-preview<br/>(Perception)"]
+        PRO["gemini-3-pro-preview<br/>(Planning)"]
+        RETRY[Retry + Backoff]
+    end
+
+    subgraph Modes["Mission Modes"]
+        EXP["ExplorationMode<br/>Recon → Analyze → Plan → Acquire → Approach"]
+    end
+
+    subgraph Web["Dashboard"]
+        WS[WebSocket Server]
+        UI[Browser UI]
+    end
+
+    CAM --> DC
+    IMU --> DC
+    DC --> CE --> SG
+    CE --> SM
+    DC --> FLASH
+    DC --> PRO
+    FLASH --> RETRY
+    PRO --> RETRY
+    Modes --> CE
+    Modes --> AI
+    DC --> WS --> UI
+```
+
+## Quick Start
+
+### Prerequisites
+
+- Python 3.11+
+- DJI Tello drone (connected via Wi-Fi)
+- Google Gemini API key
+
+### Setup
+
+```bash
+# Clone and enter the project
+git clone <repo-url>
+cd gemini-fly
+
+# Create virtual environment
+python -m venv venv
+source venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Set your Gemini API key
+echo "GEMINI_API_KEY=your-key-here" > .env
+```
+
+### Run
+
+```bash
+# AI-driven mission (headless)
+python -m src.ai_main exploration "red bottle"
+
+# With web dashboard (http://localhost:8000)
+python -m src.web_main exploration "red bottle"
+```
+
+## Project Structure
+
+```
+src/
+├── ai_main.py              # Entry point: AI-driven missions
+├── web_main.py             # Entry point: Web dashboard
+├── config.py               # Centralized configuration
+├── state_machine.py        # Mission lifecycle (IDLE → COMPLETE)
+├── drone_controller.py     # Hardware abstraction layer
+├── command_executor.py     # Command validation + execution
+├── safety_guard.py         # Pre-flight safety checks
+├── ai/
+│   ├── client.py           # Gemini API client (dual-model)
+│   └── perception.py       # Pydantic schemas for AI responses
+├── modes/
+│   ├── base.py             # Abstract mission mode interface
+│   ├── exploration.py      # 5-phase exploration mode
+│   └── registry.py         # Decorator-based mode registration
+├── adapters/
+│   ├── frame_capture.py    # Frame capture with validation
+│   └── frame_buffer.py     # Frame history buffer
+├── controllers/
+│   └── approach_controller.py  # Proportional approach control
+├── web/
+│   ├── server.py           # FastAPI + WebSocket server
+│   └── broadcaster.py      # Real-time telemetry broadcasting
+└── tests/                  # Pytest suite (mocked drone + API)
+```
+
+## Tech Stack
+
+| Component | Technology |
+|-----------|------------|
+| Language | Python 3.11+ |
+| AI | Google Gemini 3 (Flash + Pro) via `google-genai` |
+| Drone SDK | `djitellopy` |
+| Computer Vision | OpenCV (`opencv-python`) |
+| Data Validation | Pydantic |
+| Web Dashboard | FastAPI + WebSocket + Vanilla JS |
+| Testing | pytest (mocked hardware + API) |
+
+## Safety
+
+The `SafetyGuard` validates every command against battery level (min 20%), temperature (max 80°C), altitude bounds (30–200 cm), and movement limits (20–200 cm). Signal handlers (SIGTERM, SIGHUP) trigger emergency landing on process termination. A heartbeat mechanism keeps the drone alive during long Gemini API calls.
+
+## License
+
+See [LICENSE](LICENSE) for details.

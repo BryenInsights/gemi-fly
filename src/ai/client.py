@@ -32,6 +32,7 @@ class GeminiClient:
         # Flight ID for debug frame saving (defaults to timestamp if not provided)
         self._flight_id = flight_id or datetime.now().strftime("%Y%m%d_%H%M%S")
         self._frame_counter = 0
+        self._broadcaster = None
 
         # H1/E1: Add timeout to prevent indefinite hangs
         # Note: SDK expects timeout in MILLISECONDS
@@ -49,6 +50,20 @@ class GeminiClient:
         """Set the flight ID for organizing debug frames."""
         self._flight_id = flight_id
         self._frame_counter = 0
+
+    def set_broadcaster(self, broadcaster) -> None:
+        """Set the dashboard broadcaster for AI result streaming."""
+        self._broadcaster = broadcaster
+
+    def _broadcast_result(self, result_type: str, summary: str, model_instance) -> None:
+        """Broadcast a structured AI result to the dashboard."""
+        if self._broadcaster is not None:
+            try:
+                self._broadcaster.send_ai_result_sync(
+                    result_type, summary, model_instance.model_dump()
+                )
+            except Exception as e:
+                log.debug(f"Failed to broadcast AI result: {e}")
 
     def _save_debug_frame(self, frame_data: bytes, phase: str) -> None:
         """
@@ -161,6 +176,12 @@ The drone is approaching this target — your size estimate controls step distan
                               f"h_offset={perception.horizontal_offset:.2f}, "
                               f"size={perception.relative_size:.2f}, "
                               f"conf={perception.confidence:.2f}")
+                vis = "target found" if perception.target_visible else "target not visible"
+                self._broadcast_result(
+                    "perception",
+                    f"Perception: {vis} — {perception.confidence:.0%} confidence",
+                    perception,
+                )
                 return perception
 
             # M1: Catch specific exceptions for better error handling
@@ -278,6 +299,12 @@ Guidelines:
                 log.ai_decision(f"Frame analysis: found={result.target_found}, "
                               f"frame={result.frame_index}, "
                               f"conf={result.confidence:.2f}")
+                fa_detail = f"target in frame {result.frame_index}" if result.target_found else "target not found"
+                self._broadcast_result(
+                    "frame_analysis",
+                    f"Frame Analysis: {fa_detail} — {result.confidence:.0%} confidence",
+                    result,
+                )
                 return result
 
             # M1: Catch specific exceptions for better error handling
@@ -368,6 +395,11 @@ Output ONLY valid JSON matching the schema."""
 
                 result = RefinedLabelResult.model_validate_json(full_text)
                 log.ai_decision(f"Refined label: '{result.visual_label}' (conf={result.confidence:.2f})")
+                self._broadcast_result(
+                    "refined_label",
+                    f"Label Refined: '{result.visual_label}' — {result.confidence:.0%} confidence",
+                    result,
+                )
                 return result
 
             except genai_errors.ClientError as e:
@@ -476,6 +508,13 @@ Output ONLY valid JSON matching the schema."""
                               f"vertical={result.vertical_correction_cm}cm, "
                               f"distance={result.estimated_distance_cm}cm "
                               f"(conf={result.confidence:.2f})")
+                self._broadcast_result(
+                    "spatial_instruction",
+                    f"Spatial: {result.lateral_correction_cm}cm lateral, "
+                    f"{result.vertical_correction_cm}cm vertical, "
+                    f"~{result.estimated_distance_cm}cm away",
+                    result,
+                )
                 return result
 
             except genai_errors.ClientError as e:
@@ -574,6 +613,11 @@ Output ONLY valid JSON matching the schema."""
                 log.ai_decision(f"Inspection: conf={result.confidence:.2f}, "
                               f"findings={len(result.findings)}")
                 log.info(f"Inspection description: {result.description}")
+                self._broadcast_result(
+                    "inspection",
+                    f"Inspection: {len(result.findings)} findings — {result.confidence:.0%} confidence",
+                    result,
+                )
                 return result
 
             except genai_errors.ClientError as e:

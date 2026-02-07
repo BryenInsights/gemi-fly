@@ -12,6 +12,18 @@ class TelloDashboard {
         this.perception = null;
         this.status = { state: 'IDLE', phase: '', step: 0, max_steps: 0 };
 
+        this.lastPerceptionTime = null;
+        this.reportData = null;
+
+        this.phases = [
+            { name: 'Recon', key: 'recon', status: 'pending', startTime: null, endTime: null },
+            { name: 'Analysis', key: 'analysis', status: 'pending', startTime: null, endTime: null },
+            { name: 'Acquire', key: 'acquire', status: 'pending', startTime: null, endTime: null },
+            { name: 'Approach', key: 'approach', status: 'pending', startTime: null, endTime: null },
+            { name: 'Inspection', key: 'inspection', status: 'pending', startTime: null, endTime: null },
+        ];
+        this.currentPhaseIndex = -1;
+
         this.initElements();
         this.initEventListeners();
         this.connect();
@@ -121,6 +133,13 @@ class TelloDashboard {
                 case 'log':
                     this.log(message.data.message, message.data.level);
                     break;
+                case 'ai_result':
+                    this.addAiResult(message.data);
+                    break;
+                case 'report_data':
+                    this.reportData = message.data;
+                    this.showReportButton();
+                    break;
             }
         } catch (error) {
             console.error('Error parsing message:', error);
@@ -170,6 +189,15 @@ class TelloDashboard {
         const targetX = centerX + (p.horizontal_offset * centerX * 0.9);
         const targetY = centerY - (p.vertical_offset * centerY * 0.9);
 
+        // Compute fade opacity based on time since last perception
+        let overlayOpacity = 1.0;
+        let elapsed = 0;
+        if (this.lastPerceptionTime) {
+            elapsed = (Date.now() - this.lastPerceptionTime) / 1000;
+            overlayOpacity = Math.max(0.1, 1.0 - (elapsed / 1.5) * 0.9);
+        }
+        this.ctx.globalAlpha = overlayOpacity;
+
         // Set color based on visibility
         const color = p.target_visible ? '#00ff00' : '#ff0000';
 
@@ -178,14 +206,15 @@ class TelloDashboard {
         this.ctx.setLineDash([]);
 
         // Draw center crosshair (reference)
-        this.ctx.globalAlpha = 0.3;
+        const savedAlpha = this.ctx.globalAlpha;
+        this.ctx.globalAlpha = overlayOpacity * 0.3;
         this.ctx.beginPath();
         this.ctx.moveTo(centerX - 30, centerY);
         this.ctx.lineTo(centerX + 30, centerY);
         this.ctx.moveTo(centerX, centerY - 30);
         this.ctx.lineTo(centerX, centerY + 30);
         this.ctx.stroke();
-        this.ctx.globalAlpha = 1.0;
+        this.ctx.globalAlpha = savedAlpha;
 
         if (p.target_visible) {
             // Draw target crosshair
@@ -252,10 +281,23 @@ class TelloDashboard {
             this.ctx.fillText('OBSTACLE DETECTED', centerX, 30);
             this.ctx.textAlign = 'left';
         }
+
+        // Draw age label
+        if (this.lastPerceptionTime && elapsed > 0.1) {
+            this.ctx.fillStyle = 'rgba(255,255,255,0.7)';
+            this.ctx.font = '12px sans-serif';
+            this.ctx.textAlign = 'right';
+            this.ctx.fillText(elapsed.toFixed(1) + 's ago', this.canvas.width - 10, this.canvas.height - 10);
+            this.ctx.textAlign = 'left';
+        }
+
+        // Restore full opacity
+        this.ctx.globalAlpha = 1.0;
     }
 
     updatePerception(data) {
         this.perception = data;
+        this.lastPerceptionTime = Date.now();
 
         // Update target name from input
         this.percTarget.textContent = this.targetInput.value || '-';
@@ -334,7 +376,33 @@ class TelloDashboard {
     }
 
     updateStatus(data) {
+        const prevPhase = this.status.phase;
         this.status = data;
+
+        // Track phase transitions for timeline
+        if (data.phase && data.phase !== prevPhase) {
+            const newIndex = this.phases.findIndex(p => p.key === data.phase);
+            if (newIndex !== -1) {
+                // Close previous phase
+                if (this.currentPhaseIndex >= 0 && this.currentPhaseIndex < this.phases.length) {
+                    this.phases[this.currentPhaseIndex].endTime = Date.now();
+                    this.phases[this.currentPhaseIndex].status = 'complete';
+                }
+                // Open new phase
+                this.phases[newIndex].startTime = Date.now();
+                this.phases[newIndex].status = 'active';
+                this.currentPhaseIndex = newIndex;
+                this.updateTimeline();
+            }
+        }
+
+        // Mark final phase complete when mission completes
+        if (data.state === 'COMPLETE' && this.currentPhaseIndex >= 0) {
+            this.phases[this.currentPhaseIndex].endTime = Date.now();
+            this.phases[this.currentPhaseIndex].status = 'complete';
+            this.currentPhaseIndex = -1;
+            this.updateTimeline();
+        }
 
         // State badge
         this.telStatus.textContent = data.state;
@@ -386,6 +454,168 @@ class TelloDashboard {
         while (this.missionLog.children.length > 100) {
             this.missionLog.removeChild(this.missionLog.firstChild);
         }
+    }
+
+    updateTimeline() {
+        const nodes = document.querySelectorAll('.phase-node');
+        nodes.forEach(node => {
+            const key = node.dataset.phase;
+            const phase = this.phases.find(p => p.key === key);
+            if (!phase) return;
+
+            node.classList.remove('active', 'complete');
+            if (phase.status === 'active') {
+                node.classList.add('active');
+            } else if (phase.status === 'complete') {
+                node.classList.add('complete');
+            }
+
+            const durationEl = node.querySelector('.phase-duration');
+            if (phase.status === 'complete' && phase.startTime && phase.endTime) {
+                const secs = ((phase.endTime - phase.startTime) / 1000).toFixed(1);
+                durationEl.textContent = secs + 's';
+            } else if (phase.status === 'active' && phase.startTime) {
+                durationEl.textContent = '...';
+            } else {
+                durationEl.textContent = '';
+            }
+        });
+
+        // Update connectors
+        const connectors = document.querySelectorAll('.phase-connector');
+        connectors.forEach((conn, i) => {
+            conn.classList.remove('active');
+            if (i < this.phases.length - 1 && this.phases[i].status === 'complete') {
+                conn.classList.add('active');
+            }
+        });
+    }
+
+    highlightJson(json) {
+        return json
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"([^"]+)":/g, '<span class="json-key">"$1"</span>:')
+            .replace(/: "([^"]*)"/g, ': <span class="json-string">"$1"</span>')
+            .replace(/: (\d+\.?\d*)/g, ': <span class="json-number">$1</span>')
+            .replace(/: (true|false)/g, ': <span class="json-bool">$1</span>')
+            .replace(/: (null)/g, ': <span class="json-null">$1</span>');
+    }
+
+    addAiResult(data) {
+        const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+        const icons = {
+            perception: '\u{1F441}',
+            frame_analysis: '\u{1F50D}',
+            spatial_instruction: '\u{1F9ED}',
+            refined_label: '\u{1F3F7}',
+            inspection: '\u{1F4CB}'
+        };
+        const icon = icons[data.result_type] || '\u{1F916}';
+
+        const card = document.createElement('div');
+        card.className = 'ai-result-card';
+
+        const header = document.createElement('div');
+        header.className = 'card-header';
+        header.innerHTML = `<span class="card-icon">${icon}</span><span class="card-summary">${data.summary}</span><span class="card-time">${time}</span>`;
+
+        const body = document.createElement('div');
+        body.className = 'card-body';
+        const pre = document.createElement('pre');
+        pre.innerHTML = this.highlightJson(JSON.stringify(data.data, null, 2));
+        body.appendChild(pre);
+
+        card.appendChild(header);
+        card.appendChild(body);
+        card.addEventListener('click', () => card.classList.toggle('expanded'));
+
+        this.missionLog.appendChild(card);
+        this.missionLog.scrollTop = this.missionLog.scrollHeight;
+
+        while (this.missionLog.children.length > 100) {
+            this.missionLog.removeChild(this.missionLog.firstChild);
+        }
+    }
+
+    showReportButton() {
+        const btn = document.getElementById('btnReport');
+        if (btn && this.reportData) {
+            btn.style.display = '';
+            btn.addEventListener('click', () => this.generateReport(), { once: true });
+        }
+    }
+
+    generateReport() {
+        if (!this.reportData) return;
+        const d = this.reportData;
+        const meta = d.metadata || {};
+        const insp = d.inspection_result || {};
+        const duration = meta.duration_seconds ? meta.duration_seconds.toFixed(1) + 's' : 'N/A';
+        const phases = (meta.phases_completed || []).join(' \u2192 ');
+        const findings = (insp.findings || []).map(f => `<li>${f}</li>`).join('');
+
+        const reportHtml = `
+        <div id="reportContent" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1a1f26; padding: 2rem; max-width: 800px; margin: 0 auto;">
+            <div style="text-align: center; margin-bottom: 2rem;">
+                <h1 style="font-size: 1.75rem; margin-bottom: 0.25rem; background: linear-gradient(90deg, #1d9bf0, #7856ff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;">Tello Gemini Inspector</h1>
+                <h2 style="font-size: 1.25rem; font-weight: 400; color: #555;">Inspection Report</h2>
+            </div>
+
+            <div style="display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;">
+                <div style="flex: 1; min-width: 250px; text-align: center;">
+                    <p style="font-weight: 600; margin-bottom: 0.5rem;">Acquisition Frame</p>
+                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; border-radius: 8px; border: 1px solid #ddd;">
+                </div>
+                <div style="flex: 1; min-width: 250px; text-align: center;">
+                    <p style="font-weight: 600; margin-bottom: 0.5rem;">Inspection Frame</p>
+                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; border-radius: 8px; border: 1px solid #ddd;">
+                </div>
+            </div>
+
+            <div style="background: #f8f9fa; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
+                <h3 style="margin-bottom: 0.75rem; color: #1d9bf0;">Inspection Findings</h3>
+                <p style="margin-bottom: 0.5rem;">${insp.description || 'No description available'}</p>
+                <ul style="padding-left: 1.25rem; margin-bottom: 0.5rem;">${findings || '<li>No findings</li>'}</ul>
+                <p style="color: #666; font-size: 0.875rem;">Confidence: ${insp.confidence ? (insp.confidence * 100).toFixed(0) + '%' : 'N/A'}</p>
+            </div>
+
+            <div style="background: #f8f9fa; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
+                <h3 style="margin-bottom: 0.75rem; color: #7856ff;">Mission Metadata</h3>
+                <table style="width: 100%; font-size: 0.875rem; border-collapse: collapse;">
+                    <tr><td style="padding: 0.375rem 0; color: #666;">Target</td><td style="padding: 0.375rem 0; font-weight: 500;">${meta.target || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.375rem 0; color: #666;">Duration</td><td style="padding: 0.375rem 0; font-weight: 500;">${duration}</td></tr>
+                    <tr><td style="padding: 0.375rem 0; color: #666;">Phases</td><td style="padding: 0.375rem 0; font-weight: 500;">${phases || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.375rem 0; color: #666;">Battery</td><td style="padding: 0.375rem 0; font-weight: 500;">${meta.battery_start ?? '?'}% \u2192 ${meta.battery_end ?? '?'}%</td></tr>
+                </table>
+            </div>
+
+            <div style="text-align: center; margin-top: 1rem;">
+                <button id="exportPdfBtn" style="padding: 0.75rem 2rem; background: linear-gradient(90deg, #1d9bf0, #7856ff); color: white; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer;">Export PDF</button>
+            </div>
+
+            <p style="text-align: center; color: #999; font-size: 0.75rem; margin-top: 2rem;">Generated by Tello Gemini Inspector \u2014 Powered by Gemini 3</p>
+        </div>`;
+
+        const win = window.open('', '_blank');
+        win.document.write(`<!DOCTYPE html><html><head><title>Inspection Report</title>
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"><\/script>
+            </head><body style="margin:0; background: white;">${reportHtml}</body></html>`);
+        win.document.close();
+
+        win.onload = () => {
+            const btn = win.document.getElementById('exportPdfBtn');
+            if (btn) {
+                btn.addEventListener('click', () => {
+                    const el = win.document.getElementById('reportContent');
+                    win.html2pdf().from(el).set({
+                        margin: 10,
+                        filename: 'inspection-report.pdf',
+                        image: { type: 'jpeg', quality: 0.95 },
+                        html2canvas: { scale: 2 },
+                    }).save();
+                });
+            }
+        };
     }
 
     sendCommand(action) {

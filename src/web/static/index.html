@@ -17,6 +17,39 @@
             </div>
         </header>
 
+        <!-- Phase Timeline -->
+        <div class="phase-timeline" id="phaseTimeline">
+            <div class="phase-node" data-phase="recon">
+                <span class="phase-icon">&#x1F50D;</span>
+                <span class="phase-label">Recon</span>
+                <span class="phase-duration"></span>
+            </div>
+            <div class="phase-connector"></div>
+            <div class="phase-node" data-phase="analysis">
+                <span class="phase-icon">&#x1F9E0;</span>
+                <span class="phase-label">Analysis</span>
+                <span class="phase-duration"></span>
+            </div>
+            <div class="phase-connector"></div>
+            <div class="phase-node" data-phase="acquire">
+                <span class="phase-icon">&#x1F3AF;</span>
+                <span class="phase-label">Acquire</span>
+                <span class="phase-duration"></span>
+            </div>
+            <div class="phase-connector"></div>
+            <div class="phase-node" data-phase="approach">
+                <span class="phase-icon">&#x2708;&#xFE0F;</span>
+                <span class="phase-label">Approach</span>
+                <span class="phase-duration"></span>
+            </div>
+            <div class="phase-connector"></div>
+            <div class="phase-node" data-phase="inspection">
+                <span class="phase-icon">&#x1F4CB;</span>
+                <span class="phase-label">Inspection</span>
+                <span class="phase-duration"></span>
+            </div>
+        </div>
+
         <!-- Main Content -->
         <main class="main-content">
             <!-- Left Column: Video Feed -->
@@ -41,6 +74,9 @@
                     </button>
                     <button class="btn btn-danger" id="btnEmergency">
                         <span class="btn-icon">&#9888;</span> E-Stop
+                    </button>
+                    <button class="btn btn-accent" id="btnReport" style="display:none">
+                        <span class="btn-icon">&#128196;</span> Generate Report
                     </button>
                 </div>
 
@@ -147,6 +183,7 @@
         </main>
     </div>
 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>

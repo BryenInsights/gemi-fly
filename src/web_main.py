@@ -274,6 +274,8 @@ def main():
         ai_client = GeminiClient()
         frame_adapter = FrameCaptureAdapter(drone.frame_read)
 
+        # Wire broadcaster to AI client (done after broadcaster is available below)
+
         # Create mission_complete event
         mission_complete = threading.Event()
         _mission_complete = mission_complete
@@ -313,6 +315,10 @@ def main():
             # Set the event loop for sync-to-async bridging
             # The uvicorn server creates its own event loop
             pass  # Event loop is set during lifespan
+
+        # Wire broadcaster to AI client for structured result streaming
+        if broadcaster:
+            ai_client.set_broadcaster(broadcaster)
 
         # Get mode class from registry
         try:

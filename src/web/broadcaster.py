@@ -155,6 +155,18 @@ class DashboardBroadcaster:
             "message": message
         })
 
+    async def send_ai_result(self, result_type: str, summary: str, data: dict):
+        """Send structured AI result to the dashboard."""
+        await self.manager.broadcast_json("ai_result", {
+            "result_type": result_type,
+            "summary": summary,
+            "data": data,
+        })
+
+    async def send_report_data(self, data: dict):
+        """Send report data to the dashboard."""
+        await self.manager.broadcast_json("report_data", data)
+
     # Sync wrappers for use from drone threads
     def send_frame_sync(self, frame_base64: str):
         """Thread-safe sync wrapper for send_frame."""
@@ -190,4 +202,18 @@ class DashboardBroadcaster:
         if self._loop:
             asyncio.run_coroutine_threadsafe(
                 self.send_log(message, level), self._loop
+            )
+
+    def send_ai_result_sync(self, result_type: str, summary: str, data: dict):
+        """Thread-safe sync wrapper for send_ai_result."""
+        if self._loop:
+            asyncio.run_coroutine_threadsafe(
+                self.send_ai_result(result_type, summary, data), self._loop
+            )
+
+    def send_report_data_sync(self, data: dict):
+        """Thread-safe sync wrapper for send_report_data."""
+        if self._loop:
+            asyncio.run_coroutine_threadsafe(
+                self.send_report_data(data), self._loop
             )

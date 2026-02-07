@@ -44,6 +44,11 @@ class ExplorationMode(BaseMode):
         self._target = ""
         self._inspection_frame_bytes = None
         self._inspection_target = None
+        self._acquisition_frame_b64 = None
+        self._battery_start = None
+        self._battery_end = None
+        self._phase_log = []
+        self._mission_start_time = None
 
     def _broadcast_status(self, phase: str, step: int = 0, max_steps: int = 0):
         """Send status update to dashboard if broadcaster is available."""
@@ -104,12 +109,19 @@ class ExplorationMode(BaseMode):
         """
         self.is_running = True
         self._target = target
+        self._mission_start_time = time.time()
+        try:
+            self._battery_start = self.drone.tello.get_battery()
+        except Exception:
+            self._battery_start = None
         log.info(f"Starting Exploration Mission: Find '{target}'")
         self._broadcast_log(f"Mission started: Find '{target}'", "AI_DECISION")
         
         # 1. Recon Phase
         self._broadcast_status("recon", 0, 4)
         frames = self.recon_phase()
+
+        self._phase_log.append("recon")
 
         # Check if shutdown was requested during recon
         if self.should_stop():
@@ -132,6 +144,7 @@ class ExplorationMode(BaseMode):
         self._broadcast_log("Analyzing captured frames with Gemini Flash...", "AI_DECISION")
         found, target_frame_index, visual_label, lateral_correction_cm, \
             vertical_correction_cm, estimated_distance_cm = self.analysis_phase(frames, target)
+        self._phase_log.append("analysis")
 
         if not found:
             log.warning(f"Target '{target}' not found in recon frames. Ending mission.")
@@ -226,6 +239,7 @@ class ExplorationMode(BaseMode):
             self._broadcast_status("approach", 0, 15)
             self._broadcast_log("Starting iterative approach", "AI_DECISION")
             success = self.approach_phase(perception_target)
+            self._phase_log.append("approach")
 
             if success:
                 log.info(f"Successfully reached '{target}'!")
@@ -326,6 +340,13 @@ class ExplorationMode(BaseMode):
         estimated_distance_cm = 200
         if result.visual_label:
             log.info(f"Visual label: {result.visual_label}")
+
+        # Capture acquisition frame for report
+        if result.target_found and result.frame_index > 0:
+            frame_idx = result.frame_index - 1
+            if frame_idx < len(frames):
+                import base64
+                self._acquisition_frame_b64 = base64.b64encode(frames[frame_idx]).decode('utf-8')
 
         # Get spatial instruction from Gemini Pro for better positioning
         if result.target_found and result.frame_index > 0:
@@ -636,6 +657,10 @@ class ExplorationMode(BaseMode):
             # Broadcast perception to dashboard
             self._broadcast_perception(perception)
 
+            # Update recorder overlay
+            if hasattr(self.drone, 'video_recorder') and self.drone.video_recorder.is_recording:
+                self.drone.video_recorder.set_perception(perception.model_dump())
+
             # 5. Compute control output using deterministic controller
             output = controller.compute(perception)
             log.info(f"Control output: {output.reason}")
@@ -762,10 +787,35 @@ class ExplorationMode(BaseMode):
             self._inspection_frame_bytes, self._inspection_target
         )
 
+        self._phase_log.append("inspection")
         self._broadcast_status("inspection", 1, 1)
         self._broadcast_log(f"INSPECTION RESULT: {result.description}", "AI_DECISION")
         for finding in result.findings:
             self._broadcast_log(f"  Finding: {finding}", "AI_DECISION")
+
+        # Broadcast report data for frontend report generation
+        if self.broadcaster and self._acquisition_frame_b64:
+            import base64
+            try:
+                self._battery_end = self.drone.tello.get_battery()
+            except Exception:
+                self._battery_end = None
+
+            inspection_frame_b64 = base64.b64encode(self._inspection_frame_bytes).decode('utf-8')
+            duration = time.time() - self._mission_start_time if self._mission_start_time else 0
+
+            self.broadcaster.send_report_data_sync({
+                "acquisition_frame": self._acquisition_frame_b64,
+                "inspection_frame": inspection_frame_b64,
+                "inspection_result": result.model_dump(),
+                "metadata": {
+                    "target": self._target,
+                    "duration_seconds": round(duration, 1),
+                    "phases_completed": self._phase_log,
+                    "battery_start": self._battery_start,
+                    "battery_end": self._battery_end,
+                },
+            })
 
         # Clear stored frame
         self._inspection_frame_bytes = None

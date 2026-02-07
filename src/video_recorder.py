@@ -22,8 +22,13 @@ class VideoRecorder:
         self.frames_written = 0
         self.stop_event = Event()
         self.recorder_thread = None
+        self.perception_state = None
 
         self._ensure_recordings_folder()
+
+    def set_perception(self, perception_dict: dict) -> None:
+        """Set the latest perception state for overlay burning."""
+        self.perception_state = perception_dict
 
     def _ensure_recordings_folder(self):
         """Create recordings folder if it doesn't exist"""
@@ -92,6 +97,37 @@ class VideoRecorder:
                     if h == height and w == width:
                         # Tello sends RGB, VideoWriter expects BGR
                         frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+
+                        # Burn perception overlay onto recorded frame
+                        ps = self.perception_state
+                        if ps is not None and ps.get("target_visible"):
+                            cx, cy = w // 2, h // 2
+                            tx = int(cx + ps.get("horizontal_offset", 0) * cx * 0.9)
+                            ty = int(cy - ps.get("vertical_offset", 0) * cy * 0.9)
+                            green = (0, 255, 0)
+                            # Crosshair
+                            cv2.line(frame_bgr, (tx - 20, ty), (tx + 20, ty), green, 2)
+                            cv2.line(frame_bgr, (tx, ty - 20), (tx, ty + 20), green, 2)
+                            # Size circle
+                            radius = max(15, int(ps.get("relative_size", 0.1) * 150))
+                            cv2.circle(frame_bgr, (tx, ty), radius, green, 2)
+                            # Confidence text
+                            conf = ps.get("confidence", 0)
+                            cv2.putText(frame_bgr, f"{conf:.0%}", (tx + radius + 5, ty - 10),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, green, 1)
+                            # Box corners
+                            bs = int(radius * 1.5)
+                            cl = 12
+                            for dx, dy in [(-1, -1), (1, -1), (-1, 1), (1, 1)]:
+                                cx_ = tx + dx * bs
+                                cy_ = ty + dy * bs
+                                cv2.line(frame_bgr, (cx_, cy_), (cx_ - dx * cl, cy_), green, 2)
+                                cv2.line(frame_bgr, (cx_, cy_), (cx_, cy_ - dy * cl), green, 2)
+                            # Obstacle warning
+                            if ps.get("obstacle_ahead"):
+                                cv2.putText(frame_bgr, "OBSTACLE", (w // 2 - 60, 25),
+                                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+
                         self.video_writer.write(frame_bgr)
                         self.frames_written += 1
                 except Exception as e:

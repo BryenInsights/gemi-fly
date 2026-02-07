@@ -30,3 +30,11 @@ venv/
 # Coverage reports
 .coverage
 htmlcov/
+
+# Distribution
+dist/
+*.egg-info/
+
+# Temp files
+*.tmp
+*.swp

@@ -161,6 +161,9 @@ def run_mission_thread(
 
         executor.land()
 
+        # Run inspection on the ground (long API call, drone safely landed)
+        mode.run_pending_inspection()
+
         final_status = "success" if success else "target not found"
         state_machine.transition(MissionState.COMPLETE, final_status)
         if broadcaster:

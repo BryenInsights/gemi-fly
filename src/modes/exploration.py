@@ -42,6 +42,8 @@ class ExplorationMode(BaseMode):
         super().__init__(*args, **kwargs)
         self.broadcaster = broadcaster
         self._target = ""
+        self._inspection_frame_bytes = None
+        self._inspection_target = None
 
     def _broadcast_status(self, phase: str, step: int = 0, max_steps: int = 0):
         """Send status update to dashboard if broadcaster is available."""
@@ -229,8 +231,9 @@ class ExplorationMode(BaseMode):
                 log.info(f"Successfully reached '{target}'!")
                 self._broadcast_log(f"Approach complete: reached '{target}'!", "AI_DECISION")
 
-                # 5. Inspection Phase - Gemini Pro analyzes close-up
-                self._run_inspection(target)
+                # 5. Capture inspection frame while airborne (best view)
+                # Actual API call happens after landing via run_pending_inspection()
+                self._capture_inspection_frame(target)
             else:
                 log.warning(f"Mission ended before reaching '{target}'.")
                 self._broadcast_log(f"Mission ended before reaching target", "WARNING")
@@ -712,19 +715,18 @@ class ExplorationMode(BaseMode):
         log.warning(f"Max steps ({max_steps}) reached without reaching target")
         return False
 
-    def _run_inspection(self, target: str) -> None:
+    def _capture_inspection_frame(self, target: str) -> None:
         """
-        Capture close-up frame and send to Gemini Pro for visual inspection.
+        Capture close-up frame for later inspection analysis.
 
-        Called after approach succeeds while drone is still flying.
-        Results are broadcast to the dashboard.
+        Called after approach succeeds while drone is still airborne (best view).
+        Stores frame bytes for run_pending_inspection() to process after landing.
 
         Args:
             target: Description of what the drone was looking for
         """
         import cv2
 
-        self._broadcast_status("inspection", 0, 1)
         self._broadcast_log("Capturing close-up for inspection...", "AI_DECISION")
 
         frame = self.frame_adapter.get_frame()
@@ -738,13 +740,34 @@ class ExplorationMode(BaseMode):
             self._broadcast_log("Failed to encode frame for inspection", "WARNING")
             return
 
-        frame_bytes = buffer.tobytes()
+        self._inspection_frame_bytes = buffer.tobytes()
+        self._inspection_target = target
+        log.info("Inspection frame captured, will analyze after landing")
 
+    def run_pending_inspection(self) -> None:
+        """
+        Run the Gemini Pro inspection API call using a previously captured frame.
+
+        Should be called after the drone has landed to avoid hovering during
+        the long API call (14-23s). Safe to call even if no frame was captured.
+        """
+        if self._inspection_frame_bytes is None:
+            log.debug("No pending inspection frame, skipping")
+            return
+
+        self._broadcast_status("inspection", 0, 1)
         self._broadcast_log("Analyzing target with Gemini Pro...", "AI_DECISION")
-        result = self.ai_client.inspect_target(frame_bytes, target)
+
+        result = self.ai_client.inspect_target(
+            self._inspection_frame_bytes, self._inspection_target
+        )
 
         self._broadcast_status("inspection", 1, 1)
         self._broadcast_log(f"INSPECTION RESULT: {result.description}", "AI_DECISION")
         for finding in result.findings:
             self._broadcast_log(f"  Finding: {finding}", "AI_DECISION")
+
+        # Clear stored frame
+        self._inspection_frame_bytes = None
+        self._inspection_target = None
 

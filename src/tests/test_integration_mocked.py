@@ -82,6 +82,9 @@ class TestIntegrationMocked:
         mode = ExplorationMode(drone, ai_client, frame_adapter)
         result = mode.run("red bottle")
 
+        # Simulate post-landing inspection (callers do this after landing)
+        mode.run_pending_inspection()
+
         # --- Verifications ---
 
         assert result is True

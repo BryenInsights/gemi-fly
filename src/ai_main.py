@@ -104,8 +104,11 @@ def run_mission_thread(
         log.info("Landing...")
         state_machine.transition(MissionState.LANDING, "mission complete")
         executor.land()
-        
-        state_machine.transition(MissionState.COMPLETE, 
+
+        # Run inspection on the ground (long API call, drone safely landed)
+        mode.run_pending_inspection()
+
+        state_machine.transition(MissionState.COMPLETE,
                                 "success" if success else "target not found")
         
     except Exception as e:

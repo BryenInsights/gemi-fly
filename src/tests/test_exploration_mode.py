@@ -106,7 +106,7 @@ class TestExplorationMode:
         # Mode should be stopped
         assert mode._stop_requested is True
 
-    @patch("src.modes.exploration.ExplorationMode._run_inspection")
+    @patch("src.modes.exploration.ExplorationMode._capture_inspection_frame")
     @patch("src.modes.exploration.ExplorationMode.recon_phase")
     @patch("src.modes.exploration.ExplorationMode.analysis_phase")
     @patch("src.modes.exploration.ExplorationMode.approach_phase")
@@ -137,7 +137,7 @@ class TestExplorationMode:
         # Inspection runs after successful approach
         mock_inspect.assert_called_once_with("red bottle")
 
-    @patch("src.modes.exploration.ExplorationMode._run_inspection")
+    @patch("src.modes.exploration.ExplorationMode._capture_inspection_frame")
     @patch("src.modes.exploration.ExplorationMode.recon_phase")
     @patch("src.modes.exploration.ExplorationMode.analysis_phase")
     @patch("src.modes.exploration.ExplorationMode.approach_phase")

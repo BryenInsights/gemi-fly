@@ -14,16 +14,19 @@ from .flight_executor import FlightExecutor
 
 
 class DroneController:
-    def __init__(self):
-        self.tello = None
+    """Orchestrates drone connection, video streaming, recording, and flight."""
+
+    def __init__(self) -> None:
+        """Initialize controller with default state."""
+        self.tello: Tello | None = None
         self.stats = FlightStats()
         self.video_recorder = VideoRecorder()
-        self.flight_executor = None
+        self.flight_executor: FlightExecutor | None = None
         self.frame_read = None
-        self._takeoff_time = None  # Track when takeoff occurred
-        self._is_connected = True  # Track connection state
+        self._takeoff_time: float | None = None
+        self._is_connected: bool = True
 
-    def connect(self, max_attempts=3):
+    def connect(self, max_attempts: int = 3) -> bool:
         """
         Connect to Tello with retry logic.
 
@@ -124,7 +127,7 @@ class DroneController:
         h, w = frame.shape[:2]
         return h >= FRAME.MIN_VALID_HEIGHT and w >= FRAME.MIN_VALID_WIDTH
 
-    def start_video_stream(self):
+    def start_video_stream(self) -> bool:
         """
         Initialize video stream with robust validation.
 
@@ -260,12 +263,12 @@ class DroneController:
         print("✗ Failed to restart video stream")
         return False
 
-    def start_recording(self):
-        """Start video recording"""
+    def start_recording(self) -> None:
+        """Start video recording."""
         self.video_recorder.start_recording(self.frame_read)
 
-    def stop_recording(self):
-        """Stop video recording"""
+    def stop_recording(self) -> None:
+        """Stop video recording."""
         self.video_recorder.stop_recording()
 
         # Update stats
@@ -273,8 +276,8 @@ class DroneController:
         self.stats.recording_filename = video_stats['filename']
         self.stats.frames_recorded = video_stats['frames']
 
-    def start_flight(self):
-        """Start flight execution in background"""
+    def start_flight(self) -> None:
+        """Start flight execution in background."""
         self.flight_executor = FlightExecutor(self.tello, self.stats)
         self.flight_executor.start_flight()
 
@@ -389,8 +392,8 @@ class DroneController:
                 self.stats.end_temp_low = cached.get("temp_low", 0)
                 self.stats.end_temp_high = cached.get("temp_high", 0)
 
-    def cleanup(self):
-        """Clean up resources"""
+    def cleanup(self) -> None:
+        """Clean up drone resources and release connections."""
         print("\n Cleaning up...")
 
         # Stop recording if active
@@ -417,8 +420,8 @@ class DroneController:
         cv2.destroyAllWindows()
         print("Cleanup complete")
 
-    def print_report(self):
-        """Print flight report"""
+    def print_report(self) -> None:
+        """Print flight report and list recorded files."""
         self.stats.print_report()
 
         # List recorded files
@@ -434,10 +437,10 @@ class DroneController:
                         print(f"     - {r}")
                 if screenshots:
                     print(f"   Screenshots: {len(screenshots)}")
-        except:
+        except Exception:
             pass
 
-    def run_display_loop(self, is_recording_func):
+    def run_display_loop(self, is_recording_func) -> bool:
         """
         Run the display loop on the main thread.
         This must be called from the main thread on macOS.

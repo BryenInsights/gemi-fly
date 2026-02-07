@@ -6,32 +6,35 @@ from collections import defaultdict
 
 
 class FlightStats:
-    def __init__(self):
-        self.start_battery = 0
-        self.end_battery = 0
-        self.start_temp_low = 0
-        self.start_temp_high = 0
-        self.end_temp_low = 0
-        self.end_temp_high = 0
-        self.start_time = 0
-        self.end_time = 0
-        self.command_count = defaultdict(int)
-        self.recording_filename = None
-        self.frames_recorded = 0
+    """Tracks flight telemetry, commands, and recording metadata."""
 
-    def track_command(self, command):
-        """Track a command execution"""
+    def __init__(self) -> None:
+        """Initialize all counters and telemetry fields to defaults."""
+        self.start_battery: int = 0
+        self.end_battery: int = 0
+        self.start_temp_low: int = 0
+        self.start_temp_high: int = 0
+        self.end_temp_low: int = 0
+        self.end_temp_high: int = 0
+        self.start_time: float = 0
+        self.end_time: float = 0
+        self.command_count: defaultdict[str, int] = defaultdict(int)
+        self.recording_filename: str | None = None
+        self.frames_recorded: int = 0
+
+    def track_command(self, command: str) -> None:
+        """Increment the count for the base command word."""
         base_command = command.split()[0]
         self.command_count[base_command] += 1
 
-    def get_flight_time(self):
-        """Get total flight time in seconds"""
+    def get_flight_time(self) -> float:
+        """Return total flight time in seconds, or 0 if not yet recorded."""
         if self.end_time > 0 and self.start_time > 0:
             return self.end_time - self.start_time
         return 0
 
-    def print_report(self):
-        """Print comprehensive flight report"""
+    def print_report(self) -> None:
+        """Print comprehensive flight report to stdout."""
         print("\n" + "="*60)
         print("FLIGHT REPORT")
         print("="*60)

@@ -13,16 +13,19 @@ from .adapters.frame_capture import is_valid_frame
 
 
 class VideoRecorder:
-    def __init__(self, recordings_folder=RECORDINGS_FOLDER):
+    """Records drone video feed to MP4 files with optional perception overlay."""
+
+    def __init__(self, recordings_folder: str = RECORDINGS_FOLDER) -> None:
+        """Initialize recorder with target folder and default state."""
         self.recordings_folder = recordings_folder
         self.is_recording = False
         self.frame_read = None
         self.video_writer = None
-        self.recording_filename = None
+        self.recording_filename: str | None = None
         self.frames_written = 0
         self.stop_event = Event()
-        self.recorder_thread = None
-        self.perception_state = None
+        self.recorder_thread: Thread | None = None
+        self.perception_state: dict | None = None
 
         self._ensure_recordings_folder()
 
@@ -30,20 +33,20 @@ class VideoRecorder:
         """Set the latest perception state for overlay burning."""
         self.perception_state = perception_dict
 
-    def _ensure_recordings_folder(self):
-        """Create recordings folder if it doesn't exist"""
+    def _ensure_recordings_folder(self) -> None:
+        """Create recordings folder if it doesn't exist."""
         if not os.path.exists(self.recordings_folder):
             os.makedirs(self.recordings_folder)
             print(f"✓ Created '{self.recordings_folder}' folder")
         else:
             print(f"✓ Using existing '{self.recordings_folder}' folder")
 
-    def _generate_filename(self):
-        """Generate timestamped filename for recording"""
+    def _generate_filename(self) -> str:
+        """Generate timestamped filename for recording."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return os.path.join(self.recordings_folder, f"tello_flight_{timestamp}.mp4")
 
-    def _recording_worker(self):
+    def _recording_worker(self) -> None:
         """Record video in a separate thread."""
         print("\n🔴 Video recording started...")
 
@@ -144,8 +147,8 @@ class VideoRecorder:
         print(f"\n⬛ Recording stopped. {self.frames_written} frames written to:")
         print(f"   {self.recording_filename}")
 
-    def start_recording(self, frame_read):
-        """Start video recording"""
+    def start_recording(self, frame_read) -> None:
+        """Start video recording."""
         if self.is_recording:
             return
 
@@ -158,8 +161,8 @@ class VideoRecorder:
         self.recorder_thread = Thread(target=self._recording_worker)
         self.recorder_thread.start()
 
-    def stop_recording(self):
-        """Stop video recording"""
+    def stop_recording(self) -> None:
+        """Stop video recording."""
         if not self.is_recording:
             return
 
@@ -172,8 +175,8 @@ class VideoRecorder:
 
         self.is_recording = False
 
-    def get_stats(self):
-        """Get recording statistics"""
+    def get_stats(self) -> dict[str, str | int | None]:
+        """Return recording filename and frame count."""
         return {
             'filename': self.recording_filename,
             'frames': self.frames_written

@@ -14,6 +14,7 @@ from .perception import (
     SpatialInstructionResult, DEFAULT_SPATIAL_INSTRUCTION,
     InspectionResult, DEFAULT_INSPECTION
 )
+from .retry import retry_with_backoff, RetryableEmpty
 from src.logger import get_logger
 from src.config import AI, VIDEO
 from src.adapters.frame_capture import is_valid_frame
@@ -128,12 +129,10 @@ class GeminiClient:
         Returns:
             TargetPerception with normalized offsets and confidence
         """
-        # Early validation: skip API call for empty/invalid frame data
         if not frame_data or len(frame_data) < 1000:
             log.warning(f"Skipping API call: invalid frame data (size={len(frame_data) if frame_data else 0})")
             return None
 
-        # Save frame for debugging before sending to API
         self._save_debug_frame(frame_data, "perception")
 
         image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
@@ -156,92 +155,85 @@ The drone is approaching this target — your size estimate controls step distan
         call_model = "Flash"
         self._broadcast_activity("started", "perception", call_model,
                                  "Analyzing scene for target...")
-        start_time = time.time()
+        start_time = [time.time()]
 
-        _last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:
-                    base_backoff = 2  # Fast backoff for in-flight perception
-                    backoff = base_backoff ** attempt  # 2s, 4s
-                    timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
-                    time.sleep(backoff)
-                    start_time = time.time()
-
-                # Non-streaming: structured output is more reliable without streaming
-                response = self.client.models.generate_content(
-                    model=self.model_id,
-                    contents=[image_part, prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=TargetPerception,
-                    )
+        def operation():
+            start_time[0] = time.time()
+            response = self.client.models.generate_content(
+                model=self.model_id,
+                contents=[image_part, prompt],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=TargetPerception,
                 )
-                full_text = response.text or ""
-                latency_ms = (time.time() - start_time) * 1000
+            )
+            full_text = response.text or ""
+            latency_ms = (time.time() - start_time[0]) * 1000
 
-                # E2: Log raw response for debugging
-                log.debug(f"Raw Gemini perception response: {full_text[:500] if full_text else '(empty)'}")
+            log.debug(f"Raw Gemini perception response: {full_text[:500] if full_text else '(empty)'}")
 
-                # Handle empty response explicitly
-                if not full_text.strip():
-                    if response.candidates:
-                        candidate = response.candidates[0]
-                        log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
-                        if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
-                            log.debug(f"Safety ratings: {candidate.safety_ratings}")
-                    log.warning("Gemini returned empty response for perception")
-                    if attempt < self.max_retries:
-                        continue
-                    self._broadcast_activity("error", "perception", call_model,
-                                             "Empty response", latency_ms)
-                    return None
+            if not full_text.strip():
+                if response.candidates:
+                    candidate = response.candidates[0]
+                    log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                    if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                        log.debug(f"Safety ratings: {candidate.safety_ratings}")
+                log.warning("Gemini returned empty response for perception")
+                raise RetryableEmpty()
 
-                perception = TargetPerception.model_validate_json(full_text)
-                log.ai_decision(f"Perception: visible={perception.target_visible}, "
-                              f"h_offset={perception.horizontal_offset:.2f}, "
-                              f"size={perception.relative_size:.2f}, "
-                              f"conf={perception.confidence:.2f}")
-                vis = "target found" if perception.target_visible else "target not visible"
-                self._broadcast_result(
-                    "perception",
-                    f"Perception: {vis} — {perception.confidence:.0%} confidence",
-                    perception,
-                )
-                self._broadcast_activity("completed", "perception", call_model,
-                                         f"Perception: {vis}", latency_ms)
-                return perception
+            perception = TargetPerception.model_validate_json(full_text)
+            log.ai_decision(f"Perception: visible={perception.target_visible}, "
+                          f"h_offset={perception.horizontal_offset:.2f}, "
+                          f"size={perception.relative_size:.2f}, "
+                          f"conf={perception.confidence:.2f}")
+            vis = "target found" if perception.target_visible else "target not visible"
+            self._broadcast_result(
+                "perception",
+                f"Perception: {vis} — {perception.confidence:.0%} confidence",
+                perception,
+            )
+            self._broadcast_activity("completed", "perception", call_model,
+                                     f"Perception: {vis}", latency_ms)
+            return perception
 
-            # M1: Catch specific exceptions for better error handling
-            except genai_errors.ClientError as e:
-                # Includes rate limits (429) and other client errors - don't retry
+        def on_retry(_last_error, attempt, backoff):
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+
+        def on_failure(e):
+            latency_ms = (time.time() - start_time[0]) * 1000
+            if isinstance(e, RetryableEmpty):
+                self._broadcast_activity("error", "perception", call_model,
+                                         "Empty response", latency_ms)
+            elif isinstance(e, genai_errors.ClientError):
                 log.warning(f"Gemini client error: {e}")
                 self._broadcast_activity("error", "perception", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return None
-            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
-                # Retryable errors
-                _last_error = e
-                log.warning(f"Gemini API error (attempt {attempt + 1}): {e}")
-                if attempt < self.max_retries:
-                    continue
+                                         str(e), latency_ms)
+            elif isinstance(e, (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout)):
+                log.warning(f"Gemini API error (attempt {self.max_retries + 1}): {e}")
                 log.error(f"Gemini API failed after {self.max_retries + 1} attempts")
                 self._broadcast_activity("error", "perception", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return None
-            except json.JSONDecodeError as e:
+                                         str(e), latency_ms)
+            elif isinstance(e, json.JSONDecodeError):
                 log.error(f"Invalid JSON from Gemini: {e}")
                 self._broadcast_activity("error", "perception", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return None
-            except Exception as e:
+                                         str(e), latency_ms)
+            else:
                 log.warning(f"Perception failed: {e}")
                 self._broadcast_activity("error", "perception", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return None
+                                         str(e), latency_ms)
 
-        return None
+        return retry_with_backoff(
+            operation=operation,
+            max_retries=self.max_retries,
+            base_backoff=2,
+            retryable_exceptions=(genai_errors.ServerError, httpx.TimeoutException,
+                                  httpx.ReadTimeout, RetryableEmpty),
+            non_retryable_exceptions=(genai_errors.ClientError, json.JSONDecodeError),
+            on_retry=on_retry,
+            on_failure=on_failure,
+            default=None,
+        )
 
 
 
@@ -259,7 +251,6 @@ The drone is approaching this target — your size estimate controls step distan
         Returns:
             FrameAnalysisResult with frame_index and confidence
         """
-        # Filter out invalid/empty frames
         valid_frames = [f for f in frames if f and len(f) >= 1000]
         if not valid_frames:
             log.warning("No valid frames to analyze")
@@ -268,12 +259,10 @@ The drone is approaching this target — your size estimate controls step distan
         if len(valid_frames) < len(frames):
             log.info(f"Filtered {len(frames) - len(valid_frames)} invalid frames, analyzing {len(valid_frames)}")
 
-        # Log frame sizes for debugging
         total_size = sum(len(f) for f in valid_frames)
         log.info(f"Analyzing {len(valid_frames)} frames, total size: {total_size / 1024:.1f}KB")
         for i, f in enumerate(valid_frames):
             log.debug(f"Frame {i+1} size: {len(f) / 1024:.1f}KB")
-            # Save each recon frame for debugging
             self._save_debug_frame(f, f"recon_{i+1}")
 
         parts = [types.Part.from_bytes(data=f, mime_type="image/jpeg") for f in valid_frames]
@@ -295,95 +284,89 @@ Guidelines:
         call_model = "Flash"
         self._broadcast_activity("started", "frame_analysis", call_model,
                                  "Analyzing recon frames...")
-        start_time = time.time()
+        start_time = [time.time()]
 
-        _last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:
-                    # Use longer backoff for server errors (503) to allow recovery
-                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
-                    backoff = base_backoff ** attempt  # 4s, 16s for server errors vs 2s, 4s
-                    timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
-                    time.sleep(backoff)
-                    start_time = time.time()
-
-                # Non-streaming: drone is landed, no time pressure
-                response = self.client.models.generate_content(
-                    model=self.model_id,
-                    contents=parts,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=FrameAnalysisResult,
-                    )
+        def operation():
+            start_time[0] = time.time()
+            response = self.client.models.generate_content(
+                model=self.model_id,
+                contents=parts,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=FrameAnalysisResult,
                 )
-                full_text = response.text or ""
-                latency_ms = (time.time() - start_time) * 1000
+            )
+            full_text = response.text or ""
+            latency_ms = (time.time() - start_time[0]) * 1000
 
-                # Log diagnostics if empty
-                if not full_text.strip() and response.candidates:
-                    candidate = response.candidates[0]
-                    log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
-                    if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
-                        log.debug(f"Safety ratings: {candidate.safety_ratings}")
-                    if hasattr(candidate, 'content') and candidate.content:
-                        log.debug(f"Content parts: {len(candidate.content.parts) if candidate.content.parts else 0}")
+            if not full_text.strip() and response.candidates:
+                candidate = response.candidates[0]
+                log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                    log.debug(f"Safety ratings: {candidate.safety_ratings}")
+                if hasattr(candidate, 'content') and candidate.content:
+                    log.debug(f"Content parts: {len(candidate.content.parts) if candidate.content.parts else 0}")
 
-                # E2: Log raw response for debugging
-                log.debug(f"Raw Gemini frame analysis response: {full_text[:500] if full_text else '(empty)'}")
+            log.debug(f"Raw Gemini frame analysis response: {full_text[:500] if full_text else '(empty)'}")
 
-                # Handle empty response explicitly
-                if not full_text.strip():
-                    log.warning(f"Gemini returned empty response for {len(valid_frames)} frames")
-                    if attempt < self.max_retries:
-                        continue
-                    self._broadcast_activity("error", "frame_analysis", call_model,
-                                             "Empty response", latency_ms)
-                    return DEFAULT_FRAME_ANALYSIS
+            if not full_text.strip():
+                log.warning(f"Gemini returned empty response for {len(valid_frames)} frames")
+                raise RetryableEmpty()
 
-                result = FrameAnalysisResult.model_validate_json(full_text)
-                log.ai_decision(f"Frame analysis: found={result.target_found}, "
-                              f"frame={result.frame_index}, "
-                              f"conf={result.confidence:.2f}")
-                fa_detail = f"target in frame {result.frame_index}" if result.target_found else "target not found"
-                self._broadcast_result(
-                    "frame_analysis",
-                    f"Frame Analysis: {fa_detail} — {result.confidence:.0%} confidence",
-                    result,
-                )
-                self._broadcast_activity("completed", "frame_analysis", call_model,
-                                         f"Analysis: {fa_detail}", latency_ms)
-                return result
+            result = FrameAnalysisResult.model_validate_json(full_text)
+            log.ai_decision(f"Frame analysis: found={result.target_found}, "
+                          f"frame={result.frame_index}, "
+                          f"conf={result.confidence:.2f}")
+            fa_detail = f"target in frame {result.frame_index}" if result.target_found else "target not found"
+            self._broadcast_result(
+                "frame_analysis",
+                f"Frame Analysis: {fa_detail} — {result.confidence:.0%} confidence",
+                result,
+            )
+            self._broadcast_activity("completed", "frame_analysis", call_model,
+                                     f"Analysis: {fa_detail}", latency_ms)
+            return result
 
-            # M1: Catch specific exceptions for better error handling
-            except genai_errors.ClientError as e:
-                # Includes rate limits (429) and other client errors - don't retry
+        def on_retry(_last_error, attempt, backoff):
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+
+        def on_failure(e):
+            latency_ms = (time.time() - start_time[0]) * 1000
+            if isinstance(e, RetryableEmpty):
+                self._broadcast_activity("error", "frame_analysis", call_model,
+                                         "Empty response", latency_ms)
+            elif isinstance(e, genai_errors.ClientError):
                 log.warning(f"Gemini client error during frame analysis: {e}")
                 self._broadcast_activity("error", "frame_analysis", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_FRAME_ANALYSIS
-            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
-                # Retryable errors
-                log.warning(f"Gemini API error during frame analysis (attempt {attempt + 1}): {e}")
-                if attempt < self.max_retries:
-                    continue
+                                         str(e), latency_ms)
+            elif isinstance(e, (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout)):
                 log.error(f"Frame analysis failed after {self.max_retries + 1} attempts")
                 self._broadcast_activity("error", "frame_analysis", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_FRAME_ANALYSIS
-            except json.JSONDecodeError as e:
+                                         str(e), latency_ms)
+            elif isinstance(e, json.JSONDecodeError):
                 log.error(f"Invalid JSON from Gemini frame analysis: {e}")
                 self._broadcast_activity("error", "frame_analysis", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_FRAME_ANALYSIS
-            except Exception as e:
+                                         str(e), latency_ms)
+            else:
                 log.warning(f"Frame analysis failed: {e}")
                 self._broadcast_activity("error", "frame_analysis", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_FRAME_ANALYSIS
+                                         str(e), latency_ms)
 
-        return DEFAULT_FRAME_ANALYSIS
+        def adaptive_backoff(last_error):
+            return 4 if isinstance(last_error, genai_errors.ServerError) else 2
+
+        return retry_with_backoff(
+            operation=operation,
+            max_retries=self.max_retries,
+            base_backoff=adaptive_backoff,
+            retryable_exceptions=(genai_errors.ServerError, httpx.TimeoutException,
+                                  httpx.ReadTimeout, RetryableEmpty),
+            non_retryable_exceptions=(genai_errors.ClientError, json.JSONDecodeError),
+            on_retry=on_retry,
+            on_failure=on_failure,
+            default=DEFAULT_FRAME_ANALYSIS,
+        )
 
     def refine_visual_label(self, frame_data: bytes, target: str, flash_label: str) -> RefinedLabelResult:
         """
@@ -425,78 +408,79 @@ Output ONLY valid JSON matching the schema."""
         call_model = "Pro"
         self._broadcast_activity("started", "refine_label", call_model,
                                  "Refining target label...")
-        start_time = time.time()
+        start_time = [time.time()]
 
-        _last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:
-                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
-                    backoff = base_backoff ** attempt
-                    timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] refine_visual_label retry {attempt}/{self.max_retries} after {backoff}s backoff...")
-                    time.sleep(backoff)
-                    start_time = time.time()
-
-                log.info(f"Calling {pro_model_id} for visual label refinement...")
-                response = self.client.models.generate_content(
-                    model=pro_model_id,
-                    contents=[image_part, prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=RefinedLabelResult,
-                    )
+        def operation():
+            start_time[0] = time.time()
+            log.info(f"Calling {pro_model_id} for visual label refinement...")
+            response = self.client.models.generate_content(
+                model=pro_model_id,
+                contents=[image_part, prompt],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=RefinedLabelResult,
                 )
-                full_text = response.text or ""
-                latency_ms = (time.time() - start_time) * 1000
+            )
+            full_text = response.text or ""
+            latency_ms = (time.time() - start_time[0]) * 1000
 
-                log.debug(f"Raw Gemini Pro refine_label response: {full_text[:500] if full_text else '(empty)'}")
+            log.debug(f"Raw Gemini Pro refine_label response: {full_text[:500] if full_text else '(empty)'}")
 
-                if not full_text.strip():
-                    log.warning("Gemini Pro returned empty response for label refinement")
-                    if attempt < self.max_retries:
-                        continue
-                    self._broadcast_activity("error", "refine_label", call_model,
-                                             "Empty response", latency_ms)
-                    return DEFAULT_REFINED_LABEL
+            if not full_text.strip():
+                log.warning("Gemini Pro returned empty response for label refinement")
+                raise RetryableEmpty()
 
-                result = RefinedLabelResult.model_validate_json(full_text)
-                log.ai_decision(f"Refined label: '{result.visual_label}' (conf={result.confidence:.2f})")
-                self._broadcast_result(
-                    "refined_label",
-                    f"Label Refined: '{result.visual_label}' — {result.confidence:.0%} confidence",
-                    result,
-                )
-                self._broadcast_activity("completed", "refine_label", call_model,
-                                         f"Label: '{result.visual_label}'", latency_ms)
-                return result
+            result = RefinedLabelResult.model_validate_json(full_text)
+            log.ai_decision(f"Refined label: '{result.visual_label}' (conf={result.confidence:.2f})")
+            self._broadcast_result(
+                "refined_label",
+                f"Label Refined: '{result.visual_label}' — {result.confidence:.0%} confidence",
+                result,
+            )
+            self._broadcast_activity("completed", "refine_label", call_model,
+                                     f"Label: '{result.visual_label}'", latency_ms)
+            return result
 
-            except genai_errors.ClientError as e:
+        def on_retry(_last_error, attempt, backoff):
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log.info(f"[{timestamp}] refine_visual_label retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+
+        def on_failure(e):
+            latency_ms = (time.time() - start_time[0]) * 1000
+            if isinstance(e, RetryableEmpty):
+                self._broadcast_activity("error", "refine_label", call_model,
+                                         "Empty response", latency_ms)
+            elif isinstance(e, genai_errors.ClientError):
                 log.warning(f"Gemini client error during label refinement: {e}")
                 self._broadcast_activity("error", "refine_label", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_REFINED_LABEL
-            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
-                _last_error = e
-                log.warning(f"Gemini API error during label refinement (attempt {attempt + 1}): {e}")
-                if attempt < self.max_retries:
-                    continue
+                                         str(e), latency_ms)
+            elif isinstance(e, (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout)):
                 log.error(f"Label refinement failed after {self.max_retries + 1} attempts")
                 self._broadcast_activity("error", "refine_label", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_REFINED_LABEL
-            except json.JSONDecodeError as e:
+                                         str(e), latency_ms)
+            elif isinstance(e, json.JSONDecodeError):
                 log.error(f"Invalid JSON from Gemini label refinement: {e}")
                 self._broadcast_activity("error", "refine_label", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_REFINED_LABEL
-            except Exception as e:
+                                         str(e), latency_ms)
+            else:
                 log.warning(f"Label refinement failed: {e}")
                 self._broadcast_activity("error", "refine_label", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_REFINED_LABEL
+                                         str(e), latency_ms)
 
-        return DEFAULT_REFINED_LABEL
+        def adaptive_backoff(last_error):
+            return 4 if isinstance(last_error, genai_errors.ServerError) else 2
+
+        return retry_with_backoff(
+            operation=operation,
+            max_retries=self.max_retries,
+            base_backoff=adaptive_backoff,
+            retryable_exceptions=(genai_errors.ServerError, httpx.TimeoutException,
+                                  httpx.ReadTimeout, RetryableEmpty),
+            non_retryable_exceptions=(genai_errors.ClientError, json.JSONDecodeError),
+            on_retry=on_retry,
+            on_failure=on_failure,
+            default=DEFAULT_REFINED_LABEL,
+        )
 
     def get_spatial_instruction(self, frame_data: bytes, target: str,
                                 flash_label: str, frame_index: int) -> SpatialInstructionResult:
@@ -561,85 +545,86 @@ Output ONLY valid JSON matching the schema."""
         call_model = "Pro"
         self._broadcast_activity("started", "spatial_instruction", call_model,
                                  "Computing spatial positioning...")
-        start_time = time.time()
+        start_time = [time.time()]
 
-        _last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:
-                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
-                    backoff = base_backoff ** attempt
-                    timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] get_spatial_instruction retry {attempt}/{self.max_retries} after {backoff}s backoff...")
-                    time.sleep(backoff)
-                    start_time = time.time()
-
-                log.info(f"Calling {pro_model_id} for spatial instruction...")
-                response = self.client.models.generate_content(
-                    model=pro_model_id,
-                    contents=[image_part, prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=SpatialInstructionResult,
-                    )
+        def operation():
+            start_time[0] = time.time()
+            log.info(f"Calling {pro_model_id} for spatial instruction...")
+            response = self.client.models.generate_content(
+                model=pro_model_id,
+                contents=[image_part, prompt],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=SpatialInstructionResult,
                 )
-                full_text = response.text or ""
-                latency_ms = (time.time() - start_time) * 1000
+            )
+            full_text = response.text or ""
+            latency_ms = (time.time() - start_time[0]) * 1000
 
-                log.debug(f"Raw Gemini Pro spatial_instruction response: {full_text[:500] if full_text else '(empty)'}")
+            log.debug(f"Raw Gemini Pro spatial_instruction response: {full_text[:500] if full_text else '(empty)'}")
 
-                if not full_text.strip():
-                    log.warning("Gemini Pro returned empty response for spatial instruction")
-                    if attempt < self.max_retries:
-                        continue
-                    self._broadcast_activity("error", "spatial_instruction", call_model,
-                                             "Empty response", latency_ms)
-                    return DEFAULT_SPATIAL_INSTRUCTION
+            if not full_text.strip():
+                log.warning("Gemini Pro returned empty response for spatial instruction")
+                raise RetryableEmpty()
 
-                result = SpatialInstructionResult.model_validate_json(full_text)
-                log.ai_decision(f"Spatial instruction: '{result.visual_label}' "
-                              f"lateral={result.lateral_correction_cm}cm, "
-                              f"vertical={result.vertical_correction_cm}cm, "
-                              f"distance={result.estimated_distance_cm}cm "
-                              f"(conf={result.confidence:.2f})")
-                self._broadcast_result(
-                    "spatial_instruction",
-                    f"Spatial: {result.lateral_correction_cm}cm lateral, "
-                    f"{result.vertical_correction_cm}cm vertical, "
-                    f"~{result.estimated_distance_cm}cm away",
-                    result,
-                )
-                self._broadcast_activity("completed", "spatial_instruction", call_model,
-                                         f"Spatial: ~{result.estimated_distance_cm}cm away",
-                                         latency_ms)
-                return result
+            result = SpatialInstructionResult.model_validate_json(full_text)
+            log.ai_decision(f"Spatial instruction: '{result.visual_label}' "
+                          f"lateral={result.lateral_correction_cm}cm, "
+                          f"vertical={result.vertical_correction_cm}cm, "
+                          f"distance={result.estimated_distance_cm}cm "
+                          f"(conf={result.confidence:.2f})")
+            self._broadcast_result(
+                "spatial_instruction",
+                f"Spatial: {result.lateral_correction_cm}cm lateral, "
+                f"{result.vertical_correction_cm}cm vertical, "
+                f"~{result.estimated_distance_cm}cm away",
+                result,
+            )
+            self._broadcast_activity("completed", "spatial_instruction", call_model,
+                                     f"Spatial: ~{result.estimated_distance_cm}cm away",
+                                     latency_ms)
+            return result
 
-            except genai_errors.ClientError as e:
+        def on_retry(_last_error, attempt, backoff):
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log.info(f"[{timestamp}] get_spatial_instruction retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+
+        def on_failure(e):
+            latency_ms = (time.time() - start_time[0]) * 1000
+            if isinstance(e, RetryableEmpty):
+                self._broadcast_activity("error", "spatial_instruction", call_model,
+                                         "Empty response", latency_ms)
+            elif isinstance(e, genai_errors.ClientError):
                 log.warning(f"Gemini client error during spatial instruction: {e}")
                 self._broadcast_activity("error", "spatial_instruction", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_SPATIAL_INSTRUCTION
-            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
-                _last_error = e
-                log.warning(f"Gemini API error during spatial instruction (attempt {attempt + 1}): {e}")
-                if attempt < self.max_retries:
-                    continue
+                                         str(e), latency_ms)
+            elif isinstance(e, (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout)):
                 log.error(f"Spatial instruction failed after {self.max_retries + 1} attempts")
                 self._broadcast_activity("error", "spatial_instruction", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_SPATIAL_INSTRUCTION
-            except json.JSONDecodeError as e:
+                                         str(e), latency_ms)
+            elif isinstance(e, json.JSONDecodeError):
                 log.error(f"Invalid JSON from Gemini spatial instruction: {e}")
                 self._broadcast_activity("error", "spatial_instruction", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_SPATIAL_INSTRUCTION
-            except Exception as e:
+                                         str(e), latency_ms)
+            else:
                 log.warning(f"Spatial instruction failed: {e}")
                 self._broadcast_activity("error", "spatial_instruction", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_SPATIAL_INSTRUCTION
+                                         str(e), latency_ms)
 
-        return DEFAULT_SPATIAL_INSTRUCTION
+        def adaptive_backoff(last_error):
+            return 4 if isinstance(last_error, genai_errors.ServerError) else 2
+
+        return retry_with_backoff(
+            operation=operation,
+            max_retries=self.max_retries,
+            base_backoff=adaptive_backoff,
+            retryable_exceptions=(genai_errors.ServerError, httpx.TimeoutException,
+                                  httpx.ReadTimeout, RetryableEmpty),
+            non_retryable_exceptions=(genai_errors.ClientError, json.JSONDecodeError),
+            on_retry=on_retry,
+            on_failure=on_failure,
+            default=DEFAULT_SPATIAL_INSTRUCTION,
+        )
 
     def inspect_target(self, frame_data: bytes, target: str) -> InspectionResult:
         """
@@ -681,87 +666,86 @@ Output ONLY valid JSON matching the schema."""
         call_model = "Pro"
         self._broadcast_activity("started", "inspection", call_model,
                                  "Inspecting target close-up...")
-        start_time = time.time()
+        start_time = [time.time()]
 
-        _last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:
-                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
-                    backoff = base_backoff ** attempt
-                    timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] inspect_target retry {attempt}/{self.max_retries} after {backoff}s backoff...")
-                    time.sleep(backoff)
-                    start_time = time.time()
-
-                # Non-streaming: drone is landed, no time pressure
-                log.info(f"Calling {pro_model_id} for target inspection...")
-                response = self.client.models.generate_content(
-                    model=pro_model_id,
-                    contents=[image_part, prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=InspectionResult,
-                    )
+        def operation():
+            start_time[0] = time.time()
+            log.info(f"Calling {pro_model_id} for target inspection...")
+            response = self.client.models.generate_content(
+                model=pro_model_id,
+                contents=[image_part, prompt],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=InspectionResult,
                 )
-                full_text = response.text or ""
-                latency_ms = (time.time() - start_time) * 1000
+            )
+            full_text = response.text or ""
+            latency_ms = (time.time() - start_time[0]) * 1000
 
-                # Log diagnostics if empty
-                if not full_text.strip() and response.candidates:
-                    candidate = response.candidates[0]
-                    log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
-                    if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
-                        log.debug(f"Safety ratings: {candidate.safety_ratings}")
+            if not full_text.strip() and response.candidates:
+                candidate = response.candidates[0]
+                log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                    log.debug(f"Safety ratings: {candidate.safety_ratings}")
 
-                log.debug(f"Raw Gemini Pro inspection response: {full_text[:500] if full_text else '(empty)'}")
+            log.debug(f"Raw Gemini Pro inspection response: {full_text[:500] if full_text else '(empty)'}")
 
-                if not full_text.strip():
-                    log.warning("Gemini Pro returned empty response for inspection")
-                    if attempt < self.max_retries:
-                        continue
-                    self._broadcast_activity("error", "inspection", call_model,
-                                             "Empty response", latency_ms)
-                    return DEFAULT_INSPECTION
+            if not full_text.strip():
+                log.warning("Gemini Pro returned empty response for inspection")
+                raise RetryableEmpty()
 
-                result = InspectionResult.model_validate_json(full_text)
-                log.ai_decision(f"Inspection: conf={result.confidence:.2f}, "
-                              f"findings={len(result.findings)}")
-                log.info(f"Inspection description: {result.description}")
-                self._broadcast_result(
-                    "inspection",
-                    f"Inspection: {len(result.findings)} findings — {result.confidence:.0%} confidence",
-                    result,
-                )
-                self._broadcast_activity("completed", "inspection", call_model,
-                                         f"Inspection: {len(result.findings)} findings",
-                                         latency_ms)
-                return result
+            result = InspectionResult.model_validate_json(full_text)
+            log.ai_decision(f"Inspection: conf={result.confidence:.2f}, "
+                          f"findings={len(result.findings)}")
+            log.info(f"Inspection description: {result.description}")
+            self._broadcast_result(
+                "inspection",
+                f"Inspection: {len(result.findings)} findings — {result.confidence:.0%} confidence",
+                result,
+            )
+            self._broadcast_activity("completed", "inspection", call_model,
+                                     f"Inspection: {len(result.findings)} findings",
+                                     latency_ms)
+            return result
 
-            except genai_errors.ClientError as e:
+        def on_retry(_last_error, attempt, backoff):
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            log.info(f"[{timestamp}] inspect_target retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+
+        def on_failure(e):
+            latency_ms = (time.time() - start_time[0]) * 1000
+            if isinstance(e, RetryableEmpty):
+                self._broadcast_activity("error", "inspection", call_model,
+                                         "Empty response", latency_ms)
+            elif isinstance(e, genai_errors.ClientError):
                 log.warning(f"Gemini client error during inspection: {e}")
                 self._broadcast_activity("error", "inspection", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_INSPECTION
-            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
-                _last_error = e
-                log.warning(f"Gemini API error during inspection (attempt {attempt + 1}): {e}")
-                if attempt < self.max_retries:
-                    continue
+                                         str(e), latency_ms)
+            elif isinstance(e, (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout)):
                 log.error(f"Inspection failed after {self.max_retries + 1} attempts")
                 self._broadcast_activity("error", "inspection", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_INSPECTION
-            except json.JSONDecodeError as e:
+                                         str(e), latency_ms)
+            elif isinstance(e, json.JSONDecodeError):
                 log.error(f"Invalid JSON from Gemini inspection: {e}")
                 self._broadcast_activity("error", "inspection", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_INSPECTION
-            except Exception as e:
+                                         str(e), latency_ms)
+            else:
                 log.warning(f"Inspection failed: {e}")
                 self._broadcast_activity("error", "inspection", call_model,
-                                         str(e), (time.time() - start_time) * 1000)
-                return DEFAULT_INSPECTION
+                                         str(e), latency_ms)
 
-        return DEFAULT_INSPECTION
+        def adaptive_backoff(last_error):
+            return 4 if isinstance(last_error, genai_errors.ServerError) else 2
+
+        return retry_with_backoff(
+            operation=operation,
+            max_retries=self.max_retries,
+            base_backoff=adaptive_backoff,
+            retryable_exceptions=(genai_errors.ServerError, httpx.TimeoutException,
+                                  httpx.ReadTimeout, RetryableEmpty),
+            non_retryable_exceptions=(genai_errors.ClientError, json.JSONDecodeError),
+            on_retry=on_retry,
+            on_failure=on_failure,
+            default=DEFAULT_INSPECTION,
+        )
 

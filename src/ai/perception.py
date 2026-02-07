@@ -35,7 +35,7 @@ class TargetPerception(BaseModel):
         default=0.0,
         ge=0.0,
         le=1.0,
-        description="How much of the frame the target occupies: 0.1=tiny/far, 0.3=medium, 0.6+=close, 0.9=very close"
+        description="Target width divided by frame width: 0.05=tiny/far, 0.15=medium, 0.30=close, 0.50+=very close"
     )
     confidence: float = Field(
         default=0.0,
@@ -87,6 +87,11 @@ class FrameAnalysisResult(BaseModel):
         default="",
         description="Brief description of where/how the target appears"
     )
+    visual_label: str = Field(
+        default="",
+        description="Precise visual description to uniquely identify the target by appearance "
+        "(e.g., 'the green cardboard box with a white label'). Use color, shape, size, texture."
+    )
 
 
 # Default analysis result when parsing fails
@@ -94,66 +99,84 @@ DEFAULT_FRAME_ANALYSIS = FrameAnalysisResult(
     target_found=False,
     frame_index=0,
     confidence=0.0,
-    description=""
+    description="",
+    visual_label=""
 )
 
 
-class ApproachStep(BaseModel):
-    """Single step in approach sequence."""
-    action: str = Field(
-        description="Movement action: 'forward', 'rotate_cw', or 'rotate_ccw'"
-    )
-    value: int = Field(
-        ge=1,
-        le=200,
-        description="Distance in cm for forward, degrees for rotation"
-    )
-
-
-class ApproachPlan(BaseModel):
-    """
-    Gemini Pro approach planning output.
-
-    Generated while drone is landed - contains pre-planned approach
-    sequence based on target analysis from a single frame.
-    """
-    target_visible: bool = Field(
-        description="True if the target is visible in the analyzed frame"
-    )
-    horizontal_offset: float = Field(
-        default=0.0,
-        ge=-1.0,
-        le=1.0,
-        description="Target horizontal position: -1=far left, 0=centered, +1=far right"
-    )
-    estimated_distance_cm: int = Field(
-        default=100,
-        ge=20,
-        le=500,
-        description="Estimated distance to target based on apparent size in frame"
-    )
-    approach_steps: list[ApproachStep] = Field(
-        default_factory=list,
-        description="Sequence of movement steps to reach the target"
+class RefinedLabelResult(BaseModel):
+    """Gemini Pro refined visual label for precise target tracking."""
+    visual_label: str = Field(
+        default="",
+        description="Precise visual description that uniquely identifies the target "
+        "by appearance and spatial context (color, shape, size, position relative to "
+        "other objects). Will be used for close-range tracking."
     )
     confidence: float = Field(
-        default=0.0,
-        ge=0.0,
-        le=1.0,
-        description="Confidence in distance estimate and approach plan"
+        default=0.0, ge=0.0, le=1.0,
+        description="Confidence in the refined identification"
     )
-    reasoning: str = Field(
+
+
+DEFAULT_REFINED_LABEL = RefinedLabelResult(visual_label="", confidence=0.0)
+
+
+class SpatialInstructionResult(BaseModel):
+    """Gemini Pro spatial instruction for precise pre-approach positioning."""
+    visual_label: str = Field(
         default="",
-        description="Brief explanation of distance estimate and plan rationale"
+        description="Precise visual description that uniquely identifies the target "
+        "by appearance and spatial context (color, shape, size, position relative to "
+        "other objects). Will be used for close-range tracking."
+    )
+    confidence: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Confidence in the spatial analysis"
+    )
+    lateral_correction_cm: int = Field(
+        default=0, ge=-100, le=100,
+        description="How far left/right the drone should slide to align directly "
+        "in front of the target. Positive = target is to the right (slide right). "
+        "Negative = target is to the left (slide left). Range: [-100, +100] cm."
+    )
+    vertical_correction_cm: int = Field(
+        default=0, ge=-30, le=30,
+        description="How far up/down to adjust altitude to better see the target. "
+        "Positive = move up, negative = move down. Range: [-30, +30] cm."
+    )
+    estimated_distance_cm: int = Field(
+        default=200, ge=50, le=500,
+        description="Rough estimated distance to the target in cm. "
+        "Used for logging only, not for movement commands."
     )
 
 
-# Default approach plan when parsing fails
-DEFAULT_APPROACH_PLAN = ApproachPlan(
-    target_visible=False,
-    horizontal_offset=0.0,
-    estimated_distance_cm=100,
-    approach_steps=[],
+DEFAULT_SPATIAL_INSTRUCTION = SpatialInstructionResult(
+    visual_label="",
     confidence=0.0,
-    reasoning=""
+    lateral_correction_cm=0,
+    vertical_correction_cm=0,
+    estimated_distance_cm=200,
+)
+
+
+class InspectionResult(BaseModel):
+    """Gemini visual inspection/analysis output after arriving at target."""
+    description: str = Field(
+        description="Detailed description of what is observed at the target"
+    )
+    findings: list[str] = Field(
+        default_factory=list,
+        description="Key findings: text read, objects identified, conditions noted"
+    )
+    confidence: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Confidence in the inspection analysis"
+    )
+
+
+DEFAULT_INSPECTION = InspectionResult(
+    description="Inspection could not be completed",
+    findings=[],
+    confidence=0.0
 )

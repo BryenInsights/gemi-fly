@@ -4,12 +4,15 @@ import time
 import httpx
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 from google import genai
 from google.genai import types, errors as genai_errors
 from .perception import (
     TargetPerception, DEFAULT_PERCEPTION,
     FrameAnalysisResult, DEFAULT_FRAME_ANALYSIS,
-    ApproachPlan, DEFAULT_APPROACH_PLAN
+    RefinedLabelResult, DEFAULT_REFINED_LABEL,
+    SpatialInstructionResult, DEFAULT_SPATIAL_INSTRUCTION,
+    InspectionResult, DEFAULT_INSPECTION
 )
 from src.logger import get_logger
 from src.config import AI, VIDEO
@@ -79,7 +82,7 @@ class GeminiClient:
             genai_errors.ServerError
         ))
 
-    def get_perception(self, frame_data: bytes, target: str) -> TargetPerception:
+    def get_perception(self, frame_data: bytes, target: str) -> Optional[TargetPerception]:
         """
         Get structured perception data from current frame.
 
@@ -96,64 +99,62 @@ class GeminiClient:
         # Early validation: skip API call for empty/invalid frame data
         if not frame_data or len(frame_data) < 1000:
             log.warning(f"Skipping API call: invalid frame data (size={len(frame_data) if frame_data else 0})")
-            return DEFAULT_PERCEPTION
+            return None
 
         # Save frame for debugging before sending to API
         self._save_debug_frame(frame_data, "perception")
 
         image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
 
-        prompt = f"""Analyze this drone camera frame to locate '{target}'.
-Output ONLY valid JSON matching the schema. No explanation or extra text.
+        prompt = f"""Locate '{target}' in this drone camera frame.
+The drone is approaching this target — your size estimate controls step distance.
 
-Guidelines for the values:
-- horizontal_offset: -1.0 = target at far left edge, 0.0 = centered, +1.0 = far right edge
-- vertical_offset: -1.0 = target at bottom edge, 0.0 = centered, +1.0 = top edge
-- relative_size: estimate how much of the frame the target occupies
-  - 0.05-0.15 = very small/far away
-  - 0.2-0.4 = medium distance
-  - 0.5-0.7 = close
-  - 0.8+ = very close, fills most of frame
-- confidence: your confidence in correctly identifying and locating the target
-- obstacle_ahead: true only if something physically blocks the direct path to target"""
+- horizontal_offset: -1.0 = left edge, 0.0 = centered, +1.0 = right edge
+- vertical_offset: -1.0 = bottom, 0.0 = centered, +1.0 = top
+- relative_size: estimate target width / frame width. Be precise:
+  0.03-0.08 = tiny, far (3m+)
+  0.08-0.15 = small (1.5-3m)
+  0.15-0.25 = medium (0.8-1.5m)
+  0.25-0.40 = large, close (<0.8m)
+  0.40+ = very large, very close
+- confidence: detection confidence (0.0-1.0)
+- obstacle_ahead: true ONLY if a wall/large object blocks path within ~50cm"""
 
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
                 if attempt > 0:
-                    # Use longer backoff for server errors (503) to allow recovery
-                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
-                    backoff = base_backoff ** attempt  # 4s, 16s for server errors vs 2s, 4s
+                    base_backoff = 2  # Fast backoff for in-flight perception
+                    backoff = base_backoff ** attempt  # 2s, 4s
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
 
-                # Use streaming for faster response (start receiving immediately)
-                response = self.client.models.generate_content_stream(
+                # Non-streaming: structured output is more reliable without streaming
+                response = self.client.models.generate_content(
                     model=self.model_id,
                     contents=[image_part, prompt],
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=TargetPerception.model_json_schema(),
+                        response_schema=TargetPerception,
                     )
                 )
-
-                # Drain stream to get full response, handling None/empty chunks
-                chunks = []
-                for chunk in response:
-                    if chunk.text:
-                        chunks.append(chunk.text)
-                full_text = "".join(chunks)
+                full_text = response.text or ""
 
                 # E2: Log raw response for debugging
                 log.debug(f"Raw Gemini perception response: {full_text[:500] if full_text else '(empty)'}")
 
                 # Handle empty response explicitly
                 if not full_text.strip():
+                    if response.candidates:
+                        candidate = response.candidates[0]
+                        log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                        if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                            log.debug(f"Safety ratings: {candidate.safety_ratings}")
                     log.warning("Gemini returned empty response for perception")
                     if attempt < self.max_retries:
                         continue
-                    return DEFAULT_PERCEPTION
+                    return None
 
                 perception = TargetPerception.model_validate_json(full_text)
                 log.ai_decision(f"Perception: visible={perception.target_visible}, "
@@ -166,7 +167,7 @@ Guidelines for the values:
             except genai_errors.ClientError as e:
                 # Includes rate limits (429) and other client errors - don't retry
                 log.warning(f"Gemini client error: {e}")
-                return DEFAULT_PERCEPTION
+                return None
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 # Retryable errors
                 _last_error = e
@@ -174,15 +175,15 @@ Guidelines for the values:
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Gemini API failed after {self.max_retries + 1} attempts")
-                return DEFAULT_PERCEPTION
+                return None
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini: {e}")
-                return DEFAULT_PERCEPTION
+                return None
             except Exception as e:
                 log.warning(f"Perception failed: {e}")
-                return DEFAULT_PERCEPTION
+                return None
 
-        return DEFAULT_PERCEPTION
+        return None
 
 
 
@@ -227,7 +228,8 @@ Guidelines:
 - target_found: true if you can identify the target in any frame
 - frame_index: which frame (1-{len(valid_frames)}) contains the target, or 0 if not found
 - confidence: your confidence in the identification (0.0 to 1.0)
-- description: brief description of where/how the target appears"""
+- description: brief description of where/how the target appears
+- visual_label: a precise visual description that uniquely identifies the target by its appearance alone (color, shape, size, texture, markings). Be specific — e.g., 'the green cardboard box' not just 'box'. This will be used to track the target from close range."""
 
         parts.append(prompt)
 
@@ -242,27 +244,25 @@ Guidelines:
                     log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
 
-                # Use streaming for multi-frame analysis to avoid server timeouts
-                response = self.client.models.generate_content_stream(
+                # Non-streaming: drone is landed, no time pressure
+                response = self.client.models.generate_content(
                     model=self.model_id,
                     contents=parts,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=FrameAnalysisResult.model_json_schema(),
+                        response_schema=FrameAnalysisResult,
                     )
                 )
+                full_text = response.text or ""
 
-                # Drain stream to get full response, handling None/empty chunks
-                chunks = []
-                for chunk in response:
-                    if chunk.text:
-                        chunks.append(chunk.text)
-                    elif hasattr(chunk, 'candidates') and chunk.candidates:
-                        # Check for blocked content or safety issues
-                        for candidate in chunk.candidates:
-                            if hasattr(candidate, 'finish_reason'):
-                                log.debug(f"Chunk finish_reason: {candidate.finish_reason}")
-                full_text = "".join(chunks)
+                # Log diagnostics if empty
+                if not full_text.strip() and response.candidates:
+                    candidate = response.candidates[0]
+                    log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                    if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                        log.debug(f"Safety ratings: {candidate.safety_ratings}")
+                    if hasattr(candidate, 'content') and candidate.content:
+                        log.debug(f"Content parts: {len(candidate.content.parts) if candidate.content.parts else 0}")
 
                 # E2: Log raw response for debugging
                 log.debug(f"Raw Gemini frame analysis response: {full_text[:500] if full_text else '(empty)'}")
@@ -301,52 +301,40 @@ Guidelines:
 
         return DEFAULT_FRAME_ANALYSIS
 
-    def plan_approach(self, frame_data: bytes, target: str) -> ApproachPlan:
+    def refine_visual_label(self, frame_data: bytes, target: str, flash_label: str) -> RefinedLabelResult:
         """
-        Use Gemini 3 Pro to analyze target frame and plan approach.
+        Use Gemini Pro to produce a refined visual label for precise target tracking.
 
-        Called while drone is landed - no timeout pressure. Uses ThinkingConfig
-        to enable deeper reasoning for distance estimation.
+        Called after Flash analysis identifies the target frame. Pro's spatial
+        reasoning produces a label that disambiguates similar objects.
 
         Args:
-            frame_data: JPEG image bytes of frame containing target
-            target: Description of what to approach
+            frame_data: JPEG image bytes of the frame containing the target
+            target: Original target description from user
+            flash_label: Visual label from Flash analysis
 
         Returns:
-            ApproachPlan with estimated distance and pre-planned approach steps
+            RefinedLabelResult with precise visual label and confidence
         """
-        # Early validation
         if not frame_data or len(frame_data) < 1000:
-            log.warning(f"Skipping plan_approach: invalid frame data (size={len(frame_data) if frame_data else 0})")
-            return DEFAULT_APPROACH_PLAN
+            log.warning(f"Skipping refine_visual_label: invalid frame data (size={len(frame_data) if frame_data else 0})")
+            return DEFAULT_REFINED_LABEL
 
-        # Save frame for debugging
-        self._save_debug_frame(frame_data, "approach_planning")
+        self._save_debug_frame(frame_data, "refine_label")
 
         pro_model_id = "gemini-3-pro-preview"
         image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
 
-        prompt = f"""Analyze this drone camera frame showing '{target}'.
+        prompt = f"""You are helping a drone track a specific target object.
+The user asked the drone to find: '{target}'.
+A fast model identified it as: '{flash_label}'.
 
-Tasks:
-1. Estimate distance to target based on apparent size in the frame
-2. Note if target is left/right of center (horizontal_offset)
-3. Plan approach sequence for the drone
+Produce a precise visual label that uniquely identifies this target for close-range tracking.
+Your label must:
+1. Describe the target's appearance: color, shape, size, texture, markings
+2. Include spatial context to disambiguate from similar objects (e.g., position relative to other objects)
+3. Be concise but specific enough to distinguish it from nearby objects
 
-Distance estimation guidelines (based on object size in frame):
-- Very small (< 5% of frame): 300-500 cm away
-- Small (5-15% of frame): 150-300 cm away
-- Medium (15-30% of frame): 80-150 cm away
-- Large (30%+ of frame): 20-80 cm away
-
-Approach planning rules:
-- Forward movements: 30-50cm per step (max 60cm)
-- Rotation corrections: 10-30 degrees if target is off-center
-- Stop when estimated 30-50cm from target
-- Plan 2-5 steps total
-- Use 'rotate_cw' for clockwise, 'rotate_ccw' for counter-clockwise
-
-Think carefully about the target's apparent size before estimating distance.
 Output ONLY valid JSON matching the schema."""
 
         _last_error = None
@@ -356,62 +344,254 @@ Output ONLY valid JSON matching the schema."""
                     base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
                     backoff = base_backoff ** attempt
                     timestamp = datetime.now().strftime("%H:%M:%S")
-                    log.info(f"[{timestamp}] plan_approach retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    log.info(f"[{timestamp}] refine_visual_label retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
 
-                # Use Gemini 3 Pro with ThinkingConfig for better spatial reasoning
-                log.info(f"Calling {pro_model_id} for approach planning...")
-                response = self.client.models.generate_content_stream(
+                log.info(f"Calling {pro_model_id} for visual label refinement...")
+                response = self.client.models.generate_content(
                     model=pro_model_id,
                     contents=[image_part, prompt],
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=ApproachPlan.model_json_schema(),
-                        thinking_config=types.ThinkingConfig(
-                            thinking_budget=1024  # Allow reasoning tokens for distance estimation
-                        )
+                        response_schema=RefinedLabelResult,
                     )
                 )
+                full_text = response.text or ""
 
-                # Drain stream to get full response
-                chunks = []
-                for chunk in response:
-                    if chunk.text:
-                        chunks.append(chunk.text)
-                full_text = "".join(chunks)
-
-                log.debug(f"Raw Gemini Pro approach plan response: {full_text[:500] if full_text else '(empty)'}")
+                log.debug(f"Raw Gemini Pro refine_label response: {full_text[:500] if full_text else '(empty)'}")
 
                 if not full_text.strip():
-                    log.warning("Gemini Pro returned empty response for approach planning")
+                    log.warning("Gemini Pro returned empty response for label refinement")
                     if attempt < self.max_retries:
                         continue
-                    return DEFAULT_APPROACH_PLAN
+                    return DEFAULT_REFINED_LABEL
 
-                plan = ApproachPlan.model_validate_json(full_text)
-                log.ai_decision(f"Approach plan: visible={plan.target_visible}, "
-                              f"distance={plan.estimated_distance_cm}cm, "
-                              f"steps={len(plan.approach_steps)}, "
-                              f"conf={plan.confidence:.2f}")
-                log.info(f"Plan reasoning: {plan.reasoning}")
-                return plan
+                result = RefinedLabelResult.model_validate_json(full_text)
+                log.ai_decision(f"Refined label: '{result.visual_label}' (conf={result.confidence:.2f})")
+                return result
 
             except genai_errors.ClientError as e:
-                log.warning(f"Gemini client error during approach planning: {e}")
-                return DEFAULT_APPROACH_PLAN
+                log.warning(f"Gemini client error during label refinement: {e}")
+                return DEFAULT_REFINED_LABEL
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 _last_error = e
-                log.warning(f"Gemini API error during approach planning (attempt {attempt + 1}): {e}")
+                log.warning(f"Gemini API error during label refinement (attempt {attempt + 1}): {e}")
                 if attempt < self.max_retries:
                     continue
-                log.error(f"Approach planning failed after {self.max_retries + 1} attempts")
-                return DEFAULT_APPROACH_PLAN
+                log.error(f"Label refinement failed after {self.max_retries + 1} attempts")
+                return DEFAULT_REFINED_LABEL
             except json.JSONDecodeError as e:
-                log.error(f"Invalid JSON from Gemini approach planning: {e}")
-                return DEFAULT_APPROACH_PLAN
+                log.error(f"Invalid JSON from Gemini label refinement: {e}")
+                return DEFAULT_REFINED_LABEL
             except Exception as e:
-                log.warning(f"Approach planning failed: {e}")
-                return DEFAULT_APPROACH_PLAN
+                log.warning(f"Label refinement failed: {e}")
+                return DEFAULT_REFINED_LABEL
 
-        return DEFAULT_APPROACH_PLAN
+        return DEFAULT_REFINED_LABEL
+
+    def get_spatial_instruction(self, frame_data: bytes, target: str,
+                                flash_label: str, frame_index: int) -> SpatialInstructionResult:
+        """
+        Use Gemini Pro to produce spatial positioning instructions for the drone.
+
+        Called after Flash analysis identifies the target frame. Pro's spatial
+        reasoning provides a refined label plus lateral/vertical corrections
+        so the drone starts the approach loop well-positioned.
+
+        Args:
+            frame_data: JPEG image bytes of the frame containing the target
+            target: Original target description from user
+            flash_label: Visual label from Flash analysis
+            frame_index: Which recon frame (1-4) contained the target
+
+        Returns:
+            SpatialInstructionResult with label, corrections, and distance estimate
+        """
+        if not frame_data or len(frame_data) < 1000:
+            log.warning(f"Skipping get_spatial_instruction: invalid frame data (size={len(frame_data) if frame_data else 0})")
+            return DEFAULT_SPATIAL_INSTRUCTION
+
+        self._save_debug_frame(frame_data, "spatial_instruction")
+
+        pro_model_id = "gemini-3-pro-preview"
+        image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
+
+        prompt = f"""You are helping a drone position itself to approach a target.
+The user asked the drone to find: '{target}'.
+A fast model identified it as: '{flash_label}'.
+This frame was captured at position {frame_index} of a 4-position 360° scan (each position = 90°).
+The drone will rotate to roughly face this direction, then apply your corrections.
+
+Analyze the frame and provide:
+
+1. visual_label: A precise visual description that uniquely identifies this target for close-range tracking (color, shape, size, texture, position relative to other objects).
+
+2. lateral_correction_cm: How far left or right the drone should slide to align directly in front of the target.
+   - Positive value = target is to the RIGHT of center, drone should slide RIGHT
+   - Negative value = target is to the LEFT of center, drone should slide LEFT
+   - 0 = target is roughly centered
+   - Range: -100 to +100 cm
+
+3. vertical_correction_cm: How far up or down to adjust altitude.
+   - Positive = move UP, negative = move DOWN
+   - 0 = altitude looks good
+   - Range: -30 to +30 cm
+
+4. estimated_distance_cm: Rough distance from drone to target (50-500 cm).
+
+Output ONLY valid JSON matching the schema."""
+
+        _last_error = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                if attempt > 0:
+                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
+                    backoff = base_backoff ** attempt
+                    timestamp = datetime.now().strftime("%H:%M:%S")
+                    log.info(f"[{timestamp}] get_spatial_instruction retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    time.sleep(backoff)
+
+                log.info(f"Calling {pro_model_id} for spatial instruction...")
+                response = self.client.models.generate_content(
+                    model=pro_model_id,
+                    contents=[image_part, prompt],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=SpatialInstructionResult,
+                    )
+                )
+                full_text = response.text or ""
+
+                log.debug(f"Raw Gemini Pro spatial_instruction response: {full_text[:500] if full_text else '(empty)'}")
+
+                if not full_text.strip():
+                    log.warning("Gemini Pro returned empty response for spatial instruction")
+                    if attempt < self.max_retries:
+                        continue
+                    return DEFAULT_SPATIAL_INSTRUCTION
+
+                result = SpatialInstructionResult.model_validate_json(full_text)
+                log.ai_decision(f"Spatial instruction: '{result.visual_label}' "
+                              f"lateral={result.lateral_correction_cm}cm, "
+                              f"vertical={result.vertical_correction_cm}cm, "
+                              f"distance={result.estimated_distance_cm}cm "
+                              f"(conf={result.confidence:.2f})")
+                return result
+
+            except genai_errors.ClientError as e:
+                log.warning(f"Gemini client error during spatial instruction: {e}")
+                return DEFAULT_SPATIAL_INSTRUCTION
+            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
+                _last_error = e
+                log.warning(f"Gemini API error during spatial instruction (attempt {attempt + 1}): {e}")
+                if attempt < self.max_retries:
+                    continue
+                log.error(f"Spatial instruction failed after {self.max_retries + 1} attempts")
+                return DEFAULT_SPATIAL_INSTRUCTION
+            except json.JSONDecodeError as e:
+                log.error(f"Invalid JSON from Gemini spatial instruction: {e}")
+                return DEFAULT_SPATIAL_INSTRUCTION
+            except Exception as e:
+                log.warning(f"Spatial instruction failed: {e}")
+                return DEFAULT_SPATIAL_INSTRUCTION
+
+        return DEFAULT_SPATIAL_INSTRUCTION
+
+    def inspect_target(self, frame_data: bytes, target: str) -> InspectionResult:
+        """
+        Use Gemini 3 Pro to visually inspect a close-up frame of the target.
+
+        Called after the drone has approached the target. Direct perception
+        task — no extended thinking needed.
+
+        Args:
+            frame_data: JPEG image bytes of close-up frame
+            target: Description of what the drone was looking for (provides context)
+
+        Returns:
+            InspectionResult with description, findings, and confidence
+        """
+        if not frame_data or len(frame_data) < 1000:
+            log.warning(f"Skipping inspect_target: invalid frame data (size={len(frame_data) if frame_data else 0})")
+            return DEFAULT_INSPECTION
+
+        self._save_debug_frame(frame_data, "inspection")
+
+        pro_model_id = "gemini-3-pro-preview"
+        image_part = types.Part.from_bytes(data=frame_data, mime_type="image/jpeg")
+
+        prompt = f"""You are a visual inspector. A drone has navigated to a specific target: '{target}'.
+
+Focus EXCLUSIVELY on the target object itself. Do NOT describe the surroundings, background, table, surface it sits on, or any nearby objects.
+
+Describe the target in detail:
+1. Its colors, texture, material, and surface finish
+2. Any visible text, labels, markings, branding, or logos
+3. Its shape, size, and physical condition (damage, wear, stains, etc.)
+4. Any other notable features directly ON the target
+
+Be specific and factual. Report only what is clearly visible on the target itself.
+Output ONLY valid JSON matching the schema."""
+
+        _last_error = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                if attempt > 0:
+                    base_backoff = 4 if isinstance(_last_error, genai_errors.ServerError) else 2
+                    backoff = base_backoff ** attempt
+                    timestamp = datetime.now().strftime("%H:%M:%S")
+                    log.info(f"[{timestamp}] inspect_target retry {attempt}/{self.max_retries} after {backoff}s backoff...")
+                    time.sleep(backoff)
+
+                # Non-streaming: drone is landed, no time pressure
+                log.info(f"Calling {pro_model_id} for target inspection...")
+                response = self.client.models.generate_content(
+                    model=pro_model_id,
+                    contents=[image_part, prompt],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=InspectionResult,
+                    )
+                )
+                full_text = response.text or ""
+
+                # Log diagnostics if empty
+                if not full_text.strip() and response.candidates:
+                    candidate = response.candidates[0]
+                    log.debug(f"Empty response - finish_reason: {candidate.finish_reason}")
+                    if hasattr(candidate, 'safety_ratings') and candidate.safety_ratings:
+                        log.debug(f"Safety ratings: {candidate.safety_ratings}")
+
+                log.debug(f"Raw Gemini Pro inspection response: {full_text[:500] if full_text else '(empty)'}")
+
+                if not full_text.strip():
+                    log.warning("Gemini Pro returned empty response for inspection")
+                    if attempt < self.max_retries:
+                        continue
+                    return DEFAULT_INSPECTION
+
+                result = InspectionResult.model_validate_json(full_text)
+                log.ai_decision(f"Inspection: conf={result.confidence:.2f}, "
+                              f"findings={len(result.findings)}")
+                log.info(f"Inspection description: {result.description}")
+                return result
+
+            except genai_errors.ClientError as e:
+                log.warning(f"Gemini client error during inspection: {e}")
+                return DEFAULT_INSPECTION
+            except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
+                _last_error = e
+                log.warning(f"Gemini API error during inspection (attempt {attempt + 1}): {e}")
+                if attempt < self.max_retries:
+                    continue
+                log.error(f"Inspection failed after {self.max_retries + 1} attempts")
+                return DEFAULT_INSPECTION
+            except json.JSONDecodeError as e:
+                log.error(f"Invalid JSON from Gemini inspection: {e}")
+                return DEFAULT_INSPECTION
+            except Exception as e:
+                log.warning(f"Inspection failed: {e}")
+                return DEFAULT_INSPECTION
+
+        return DEFAULT_INSPECTION
 

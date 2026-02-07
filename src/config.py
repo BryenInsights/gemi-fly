@@ -59,7 +59,7 @@ class AIConfig:
     API_MAX_RETRIES: int = 2  # Retry attempts for timeout/server errors
     HEARTBEAT_INTERVAL_SEC: int = 10  # Ping drone every 10s during long API waits
     PERCEPTION_FRAME_WIDTH: int = 640  # Resize frames for faster API upload (recon)
-    APPROACH_FRAME_WIDTH: int = 480  # Smaller frames for faster approach loops
+    APPROACH_FRAME_WIDTH: int = 640  # Same as recon for better structured output
     DEBUG_SAVE_FRAMES: bool = True  # Save frames to disk for debugging API issues
 
 

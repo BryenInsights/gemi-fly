@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 from src.modes.exploration import ExplorationMode
 from src.drone_controller import DroneController
 from src.safety_guard import SafetyGuard
-from src.ai.perception import TargetPerception, ApproachPlan, ApproachStep
+from src.ai.perception import TargetPerception, SpatialInstructionResult
 
 
 class TestDroneControllerIsFlying:
@@ -106,36 +106,21 @@ class TestExplorationMode:
         # Mode should be stopped
         assert mode._stop_requested is True
 
+    @patch("src.modes.exploration.ExplorationMode._run_inspection")
     @patch("src.modes.exploration.ExplorationMode.recon_phase")
     @patch("src.modes.exploration.ExplorationMode.analysis_phase")
-    @patch("src.modes.exploration.ExplorationMode.acquire_target")
-    @patch("src.modes.exploration.ExplorationMode.execute_planned_approach")
-    def test_run_flow_with_planned_approach(self, mock_exec_plan, mock_acquire, mock_analysis, mock_recon, mock_context):
-        """Test run flow with two-model approach (Flash + Pro)."""
+    @patch("src.modes.exploration.ExplorationMode.approach_phase")
+    def test_run_flow_iterative_approach(self, mock_approach, mock_analysis, mock_recon, mock_inspect, mock_context):
+        """Test run flow skips acquire_target and goes directly to approach."""
         mode = ExplorationMode(
             mock_context['drone'],
             mock_context['ai_client'],
             mock_context['frame_adapter']
         )
 
-        # Mock the AI client's plan_approach to return a valid plan
-        mock_plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.1,
-            estimated_distance_cm=150,
-            approach_steps=[
-                ApproachStep(action="forward", value=100),
-                ApproachStep(action="forward", value=50)
-            ],
-            confidence=0.85,
-            reasoning="Target appears medium-sized in frame"
-        )
-        mock_context['ai_client'].plan_approach.return_value = mock_plan
-
         mock_recon.return_value = [b"f1", b"f2"]
-        mock_analysis.return_value = (True, 2)  # Target found in frame 2
-        mock_acquire.return_value = True
-        mock_exec_plan.return_value = True
+        mock_analysis.return_value = (True, 2, "the green box", 0, 0, 200)  # Target found in frame 2
+        mock_approach.return_value = True
 
         mode.run("red bottle")
 
@@ -143,60 +128,40 @@ class TestExplorationMode:
         # Drone lands before analysis
         mock_context['drone'].tello.land.assert_called_once()
         mock_analysis.assert_called_once_with([b"f1", b"f2"], "red bottle")
-        # Plan approach called with target frame (frame 2 = index 1)
-        mock_context['ai_client'].plan_approach.assert_called_once_with(b"f2", "red bottle")
-        # Drone takes off after planning
+        # Drone takes off after analysis
         mock_context['drone'].tello.takeoff.assert_called_once()
-        # Rotation happens in run() now (frame 2 = 90°), so acquire_target gets initial_rotation=0
+        # Rotation happens in run() (frame 2 = 90°)
         mock_context['drone'].tello.rotate_clockwise.assert_called_with(90)
-        # plan_verified=True because approach_plan.target_visible=True
-        mock_acquire.assert_called_once_with("red bottle", initial_rotation=0, plan_verified=True)
-        # Should use execute_planned_approach, not approach_phase
-        mock_exec_plan.assert_called_once_with(mock_plan, "red bottle")
+        # Skips acquire_target, goes directly to approach with visual label
+        mock_approach.assert_called_once_with("the green box")
+        # Inspection runs after successful approach
+        mock_inspect.assert_called_once_with("red bottle")
 
+    @patch("src.modes.exploration.ExplorationMode._run_inspection")
     @patch("src.modes.exploration.ExplorationMode.recon_phase")
     @patch("src.modes.exploration.ExplorationMode.analysis_phase")
-    @patch("src.modes.exploration.ExplorationMode.acquire_target")
     @patch("src.modes.exploration.ExplorationMode.approach_phase")
-    def test_run_flow_fallback_to_iterative(self, mock_approach, mock_acquire, mock_analysis, mock_recon, mock_context):
-        """Test fallback to iterative approach when plan_approach fails."""
+    def test_run_skips_inspection_on_approach_failure(self, mock_approach, mock_analysis, mock_recon, mock_inspect, mock_context):
+        """Inspection should not run when approach fails."""
         mode = ExplorationMode(
             mock_context['drone'],
             mock_context['ai_client'],
             mock_context['frame_adapter']
         )
 
-        # Mock plan_approach to return an empty plan (target not visible)
-        mock_plan = ApproachPlan(
-            target_visible=False,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[],
-            confidence=0.0,
-            reasoning=""
-        )
-        mock_context['ai_client'].plan_approach.return_value = mock_plan
-
         mock_recon.return_value = [b"f1", b"f2"]
-        mock_analysis.return_value = (True, 2)  # Target found in frame 2
-        mock_acquire.return_value = True
-        mock_approach.return_value = True
+        mock_analysis.return_value = (True, 2, "", 0, 0, 200)
+        mock_approach.return_value = False
 
-        mode.run("red bottle")
+        result = mode.run("red bottle")
 
-        mock_recon.assert_called_once()
-        mock_analysis.assert_called_once_with([b"f1", b"f2"], "red bottle")
-        mock_context['ai_client'].plan_approach.assert_called_once_with(b"f2", "red bottle")
-        # plan_verified=False because approach_plan.target_visible=False (planning failed)
-        mock_acquire.assert_called_once_with("red bottle", initial_rotation=0, plan_verified=False)
-        # Should fallback to iterative approach_phase
-        mock_approach.assert_called_once_with("red bottle")
+        assert result is False
+        mock_inspect.assert_not_called()
 
     @patch("src.modes.exploration.ExplorationMode.recon_phase")
     @patch("src.modes.exploration.ExplorationMode.analysis_phase")
-    @patch("src.modes.exploration.ExplorationMode.acquire_target")
-    @patch("src.modes.exploration.ExplorationMode.execute_planned_approach")
-    def test_run_aborts_on_rotation_failure(self, mock_exec_plan, mock_acquire, mock_analysis, mock_recon, mock_context):
+    @patch("src.modes.exploration.ExplorationMode.approach_phase")
+    def test_run_aborts_on_rotation_failure(self, mock_approach, mock_analysis, mock_recon, mock_context):
         """Mission should abort if rotation to target direction fails."""
         mode = ExplorationMode(
             mock_context['drone'],
@@ -204,25 +169,14 @@ class TestExplorationMode:
             mock_context['frame_adapter']
         )
 
-        # Mock plan_approach to return a valid plan
-        mock_plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[ApproachStep(action="forward", value=50)],
-            confidence=0.8,
-            reasoning="Test"
-        )
-        mock_context['ai_client'].plan_approach.return_value = mock_plan
-
         mock_recon.return_value = [b"f1", b"f2", b"f3", b"f4"]
-        mock_analysis.return_value = (True, 4)  # Target found in frame 4 (270° rotation)
-        mock_acquire.return_value = True
-        mock_exec_plan.return_value = True
+        mock_analysis.return_value = (True, 4, "red bottle", 0, 0, 200)  # Target found in frame 4 (270° rotation)
+        mock_approach.return_value = True
 
         # Simulate rotation failure (returns False via exception in executor)
-        mock_context['drone'].tello.rotate_clockwise.side_effect = Exception(
-            "Command 'cw 270' was unsuccessful for 4 tries."
+        # Frame 4 = 270° CW, optimized to 90° CCW
+        mock_context['drone'].tello.rotate_counter_clockwise.side_effect = Exception(
+            "Command 'ccw 90' was unsuccessful for 4 tries."
         )
 
         result = mode.run("red bottle")
@@ -230,8 +184,7 @@ class TestExplorationMode:
         # Mission should abort
         assert result is False
         # Approach should never be called
-        mock_exec_plan.assert_not_called()
-        mock_acquire.assert_not_called()
+        mock_approach.assert_not_called()
 
 
 class TestAcquireTarget:
@@ -369,24 +322,6 @@ class TestAcquireTarget:
 
         assert result is False
 
-    def test_acquire_target_plan_verified_skips_perception(self, mock_context):
-        """When plan_verified=True, skip perception verification entirely."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        # Should NOT call get_perception at all when plan_verified=True
-        result = mode.acquire_target("red bottle", initial_rotation=0, plan_verified=True)
-
-        assert result is True
-        mock_context['ai_client'].get_perception.assert_not_called()
-        # No rotations should happen either
-        mock_context['drone'].tello.rotate_clockwise.assert_not_called()
-        mock_context['drone'].tello.rotate_counter_clockwise.assert_not_called()
-
-
 class TestAnalysisPhase:
     """Tests for analysis_phase behavior (drone is landed during analysis)."""
 
@@ -403,8 +338,8 @@ class TestAnalysisPhase:
             'frame_adapter': MagicMock()
         }
 
-    def test_analysis_phase_returns_result(self, mock_context):
-        """Analysis phase should return AI result (drone is intentionally landed)."""
+    def test_analysis_phase_returns_result_with_spatial_instruction(self, mock_context):
+        """Analysis phase should get spatial instruction from Gemini Pro."""
         mode = ExplorationMode(
             mock_context['drone'],
             mock_context['ai_client'],
@@ -417,13 +352,70 @@ class TestAnalysisPhase:
         mock_result.frame_index = 2
         mock_result.confidence = 0.9
         mock_result.description = "Target spotted"
+        mock_result.visual_label = "green box"
         mock_context['ai_client'].analyze_frames.return_value = mock_result
 
-        found, frame_index = mode.analysis_phase([b"f1", b"f2", b"f3", b"f4"], "red bottle")
+        # Mock Pro spatial instruction returning label + corrections
+        mock_context['ai_client'].get_spatial_instruction.return_value = SpatialInstructionResult(
+            visual_label="the green cardboard box in the middle of the wooden table",
+            confidence=0.85,
+            lateral_correction_cm=-30,
+            vertical_correction_cm=20,
+            estimated_distance_cm=150
+        )
 
-        # Should return the analysis result
+        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+            [b"f1", b"f2", b"f3", b"f4"], "red bottle"
+        )
+
+        # Should return the Pro-refined label and corrections
         assert found is True
         assert frame_index == 2
+        assert visual_label == "the green cardboard box in the middle of the wooden table"
+        assert lateral == -30
+        assert vertical == 20
+        assert distance == 150
+        # Pro spatial instruction called with correct frame (frame_index 2 → index 1)
+        mock_context['ai_client'].get_spatial_instruction.assert_called_once_with(
+            b"f2", "red bottle", "green box", 2
+        )
+
+    def test_analysis_phase_pro_spatial_fallback(self, mock_context):
+        """Pro returns low confidence, Flash label is kept with zero corrections."""
+        mode = ExplorationMode(
+            mock_context['drone'],
+            mock_context['ai_client'],
+            mock_context['frame_adapter']
+        )
+
+        mock_result = MagicMock()
+        mock_result.target_found = True
+        mock_result.frame_index = 2
+        mock_result.confidence = 0.9
+        mock_result.description = "Target spotted"
+        mock_result.visual_label = "green box"
+        mock_context['ai_client'].analyze_frames.return_value = mock_result
+
+        # Pro spatial instruction returns low confidence
+        mock_context['ai_client'].get_spatial_instruction.return_value = SpatialInstructionResult(
+            visual_label="some uncertain label",
+            confidence=0.3,
+            lateral_correction_cm=-50,
+            vertical_correction_cm=10,
+            estimated_distance_cm=300
+        )
+
+        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+            [b"f1", b"f2", b"f3", b"f4"], "red bottle"
+        )
+
+        # Should keep the Flash label with default corrections
+        assert found is True
+        assert frame_index == 2
+        assert visual_label == "green box"
+        assert lateral == 0
+        assert vertical == 0
+        assert distance == 200
 
     def test_analysis_phase_low_confidence_rejected(self, mock_context):
         """Analysis phase should reject low confidence detections."""
@@ -439,13 +431,20 @@ class TestAnalysisPhase:
         mock_result.frame_index = 3
         mock_result.confidence = 0.3  # Below 0.5 threshold
         mock_result.description = "Maybe target"
+        mock_result.visual_label = "green box"
         mock_context['ai_client'].analyze_frames.return_value = mock_result
 
-        found, frame_index = mode.analysis_phase([b"f1", b"f2", b"f3", b"f4"], "red bottle")
+        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+            [b"f1", b"f2", b"f3", b"f4"], "red bottle"
+        )
 
         # Should reject due to low confidence
         assert found is False
         assert frame_index == 0
+        assert visual_label == ""
+        assert lateral == 0
+        assert vertical == 0
+        assert distance == 200
 
     def test_analysis_phase_not_found(self, mock_context):
         """Analysis phase returns not found when target not detected."""
@@ -461,12 +460,19 @@ class TestAnalysisPhase:
         mock_result.frame_index = 0
         mock_result.confidence = 0.0
         mock_result.description = "No target visible"
+        mock_result.visual_label = ""
         mock_context['ai_client'].analyze_frames.return_value = mock_result
 
-        found, frame_index = mode.analysis_phase([b"f1", b"f2", b"f3", b"f4"], "red bottle")
+        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+            [b"f1", b"f2", b"f3", b"f4"], "red bottle"
+        )
 
         assert found is False
         assert frame_index == 0
+        assert visual_label == ""
+        assert lateral == 0
+        assert vertical == 0
+        assert distance == 200
 
 
 class TestHeartbeat:
@@ -569,547 +575,6 @@ class TestHeartbeat:
 
         # Should not raise
         mode._stop_heartbeat()
-
-
-class TestExecutePlannedApproach:
-    """Tests for execute_planned_approach method."""
-
-    @pytest.fixture
-    def mock_context(self):
-        drone = MagicMock()
-        drone.tello.get_battery.return_value = 80
-        drone.tello.get_height.return_value = 100
-        drone.tello.get_lowest_temperature.return_value = 30
-        drone.tello.get_highest_temperature.return_value = 40
-        return {
-            'drone': drone,
-            'ai_client': MagicMock(),
-            'frame_adapter': MagicMock()
-        }
-
-    def _make_perception(self, visible: bool, size: float = 0.5, confidence: float = 0.8):
-        """Helper to create a TargetPerception."""
-        return TargetPerception(
-            target_visible=visible,
-            horizontal_offset=0.0,
-            vertical_offset=0.0,
-            relative_size=size,
-            confidence=confidence,
-            obstacle_ahead=False
-        )
-
-    def test_execute_planned_approach_success(self, mock_context):
-        """Execute all steps and verify arrival."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.1,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="rotate_cw", value=10),
-                ApproachStep(action="forward", value=30)
-            ],
-            confidence=0.85,
-            reasoning="Test plan"
-        )
-
-        # Mock frame capture for verification
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        # Mid-step perceptions (not close enough to trigger completion) + verify_arrival
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(True, size=0.2),  # mid-step 1: still approaching
-            self._make_perception(True, size=0.3),  # mid-step 2: still approaching
-            self._make_perception(True, size=0.35), # mid-step 3: still approaching
-            self._make_perception(True, size=0.5),  # verify_arrival: close
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is True
-        # Should have executed all movement commands
-        assert mock_context['drone'].tello.move_forward.call_count == 2
-        mock_context['drone'].tello.rotate_clockwise.assert_called_once_with(10)
-
-    def test_execute_planned_approach_with_rotations(self, mock_context):
-        """Test plan with both CW and CCW rotations."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=-0.3,
-            estimated_distance_cm=150,
-            approach_steps=[
-                ApproachStep(action="rotate_ccw", value=15),
-                ApproachStep(action="forward", value=100),
-                ApproachStep(action="rotate_cw", value=5),
-                ApproachStep(action="forward", value=40)
-            ],
-            confidence=0.75,
-            reasoning="Test rotations"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        # Mid-step perceptions (not triggering completion) + verify_arrival
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(True, size=0.2),  # mid-step after rotate_ccw
-            self._make_perception(True, size=0.3),  # mid-step after forward 100
-            self._make_perception(True, size=0.35), # mid-step after rotate_cw
-            self._make_perception(True, size=0.4),  # mid-step after forward 40
-            self._make_perception(True, size=0.6),  # verify_arrival
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is True
-        mock_context['drone'].tello.rotate_counter_clockwise.assert_called_once_with(15)
-        mock_context['drone'].tello.rotate_clockwise.assert_called_once_with(5)
-        assert mock_context['drone'].tello.move_forward.call_count == 2
-
-    def test_execute_planned_approach_aborts_on_shutdown(self, mock_context):
-        """Should abort if shutdown requested during execution."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=50)
-            ],
-            confidence=0.8,
-            reasoning="Test"
-        )
-
-        # Request shutdown before execution
-        mode.stop()
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is False
-        # No commands should be executed
-        mock_context['drone'].tello.move_forward.assert_not_called()
-
-
-class TestVerifyArrival:
-    """Tests for _verify_arrival method."""
-
-    @pytest.fixture
-    def mock_context(self):
-        drone = MagicMock()
-        drone.tello.get_battery.return_value = 80
-        drone.tello.get_height.return_value = 100
-        drone.tello.get_lowest_temperature.return_value = 30
-        drone.tello.get_highest_temperature.return_value = 40
-        return {
-            'drone': drone,
-            'ai_client': MagicMock(),
-            'frame_adapter': MagicMock()
-        }
-
-    def _make_perception(self, visible: bool, size: float = 0.5, confidence: float = 0.8):
-        """Helper to create a TargetPerception."""
-        return TargetPerception(
-            target_visible=visible,
-            horizontal_offset=0.0,
-            vertical_offset=0.0,
-            relative_size=size,
-            confidence=confidence,
-            obstacle_ahead=False
-        )
-
-    def test_verify_arrival_target_close(self, mock_context):
-        """Verification succeeds when target is close (size > 0.15)."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        mock_context['ai_client'].get_perception.return_value = self._make_perception(True, size=0.5)
-
-        result = mode._verify_arrival("red bottle")
-
-        assert result is True
-
-    def test_verify_arrival_target_visible_but_far(self, mock_context):
-        """Verification returns True (partial success) when target visible but not close."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        mock_context['ai_client'].get_perception.return_value = self._make_perception(True, size=0.1)
-
-        result = mode._verify_arrival("red bottle")
-
-        # Partial success for hackathon demo
-        assert result is True
-
-    def test_verify_arrival_target_not_visible(self, mock_context):
-        """Verification fails when target not visible."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        mock_context['ai_client'].get_perception.return_value = self._make_perception(False)
-
-        result = mode._verify_arrival("red bottle")
-
-        assert result is False
-
-    def test_verify_arrival_no_frame(self, mock_context):
-        """Verification fails when no frame available."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        mock_context['frame_adapter'].get_frame.return_value = None
-
-        result = mode._verify_arrival("red bottle")
-
-        assert result is False
-        # Perception should not be called
-        mock_context['ai_client'].get_perception.assert_not_called()
-
-    def test_verify_arrival_perception_timeout(self, mock_context):
-        """Verification fails when perception times out."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-        mock_context['ai_client'].get_perception.return_value = None  # Timeout
-
-        result = mode._verify_arrival("red bottle")
-
-        assert result is False
-
-
-class TestVisualCorrectionLoop:
-    """Tests for visual correction during planned approach (US1)."""
-
-    @pytest.fixture
-    def mock_context(self):
-        drone = MagicMock()
-        drone.tello.get_battery.return_value = 80
-        drone.tello.get_height.return_value = 100
-        drone.tello.get_lowest_temperature.return_value = 30
-        drone.tello.get_highest_temperature.return_value = 40
-        return {
-            'drone': drone,
-            'ai_client': MagicMock(),
-            'frame_adapter': MagicMock()
-        }
-
-    def _make_perception(self, visible=True, offset=0.0, size=0.3,
-                         confidence=0.8, obstacle=False):
-        return TargetPerception(
-            target_visible=visible,
-            horizontal_offset=offset,
-            vertical_offset=0.0,
-            relative_size=size,
-            confidence=confidence,
-            obstacle_ahead=obstacle
-        )
-
-    def test_correction_applied(self, mock_context):
-        """Off-center target triggers corrective rotation between planned steps."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # Mid-step perceptions: off-center, then off-center, then verify_arrival
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(visible=True, offset=0.4, size=0.3),   # after step 1: off-center
-            self._make_perception(visible=True, offset=0.3, size=0.4),   # after step 2: off-center
-            self._make_perception(visible=True, offset=0.0, size=0.5),   # verify_arrival
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        # Should have executed forward moves + corrective rotations
-        assert mock_context['drone'].tello.move_forward.call_count == 2
-        # Corrective rotations should have been issued (clockwise since offset is positive)
-        assert mock_context['drone'].tello.rotate_clockwise.call_count >= 1
-
-    def test_no_correction_when_centered(self, mock_context):
-        """Centered target does not trigger corrective rotation."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=80,
-            approach_steps=[
-                ApproachStep(action="forward", value=40),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # Mid-step perceptions: centered, centered, then verify_arrival
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(visible=True, offset=0.02, size=0.3),  # centered
-            self._make_perception(visible=True, offset=-0.01, size=0.4), # centered
-            self._make_perception(visible=True, offset=0.0, size=0.5),   # verify_arrival
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        # Forward moves executed
-        assert mock_context['drone'].tello.move_forward.call_count == 2
-        # No corrective rotations (offset within deadband)
-        mock_context['drone'].tello.rotate_clockwise.assert_not_called()
-        mock_context['drone'].tello.rotate_counter_clockwise.assert_not_called()
-
-    def test_early_completion(self, mock_context):
-        """Should return True early when target is close and centered."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=30),
-                ApproachStep(action="forward", value=20),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # After first step: target is close and centered -> should_complete
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(visible=True, offset=0.05, size=0.55),  # close + centered
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is True
-        # Only first step executed before early exit
-        assert mock_context['drone'].tello.move_forward.call_count == 1
-
-    def test_obstacle_abort(self, mock_context):
-        """Should return False when obstacle detected mid-plan."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # After first step: obstacle detected
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(visible=True, obstacle=True),
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is False
-        # Only first step executed before abort
-        assert mock_context['drone'].tello.move_forward.call_count == 1
-
-    def test_api_failure_degradation(self, mock_context):
-        """Plan continues when perception returns None (API failure)."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=80,
-            approach_steps=[
-                ApproachStep(action="forward", value=40),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # Perception returns None (API failure) for both mid-steps, then verify_arrival
-        mock_context['ai_client'].get_perception.side_effect = [
-            None,  # mid-step 1: API failure
-            None,  # mid-step 2: API failure
-            self._make_perception(visible=True, offset=0.0, size=0.5),  # verify_arrival
-        ]
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        # Should still execute all planned steps (graceful degradation)
-        assert mock_context['drone'].tello.move_forward.call_count == 2
-
-    @patch("src.modes.exploration.ExplorationMode.approach_phase")
-    def test_target_loss_fallback(self, mock_approach_phase, mock_context):
-        """Should fall back to approach_phase when target not visible."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # After first step: target not visible
-        mock_context['ai_client'].get_perception.side_effect = [
-            self._make_perception(visible=False),
-        ]
-        mock_approach_phase.return_value = True
-
-        result = mode.execute_planned_approach(plan, "red bottle")
-
-        # Should have fallen back to approach_phase
-        mock_approach_phase.assert_called_once_with("red bottle")
-
-    def test_watchdog_timeout(self, mock_context):
-        """Should exit gracefully when watchdog timeout exceeded."""
-        mode = ExplorationMode(
-            mock_context['drone'],
-            mock_context['ai_client'],
-            mock_context['frame_adapter']
-        )
-
-        plan = ApproachPlan(
-            target_visible=True,
-            horizontal_offset=0.0,
-            estimated_distance_cm=100,
-            approach_steps=[
-                ApproachStep(action="forward", value=50),
-                ApproachStep(action="forward", value=30),
-            ],
-            confidence=0.85,
-            reasoning="Test"
-        )
-
-        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
-        mock_context['frame_adapter'].get_frame.return_value = fake_frame
-        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
-
-        # Mock time.time to simulate timeout after first step
-        call_count = 0
-        original_time = time.time
-
-        def mock_time_func():
-            nonlocal call_count
-            call_count += 1
-            if call_count <= 1:
-                return 0  # loop_start
-            return 130  # exceeded watchdog (120s)
-
-        with patch('src.modes.exploration.time.time', side_effect=mock_time_func):
-            result = mode.execute_planned_approach(plan, "red bottle")
-
-        assert result is False
-        # Should not have executed any steps (timeout detected at first check)
-        assert mock_context['drone'].tello.move_forward.call_count == 0
 
 
 class TestSearchForTarget:
@@ -1235,6 +700,125 @@ class TestSearchForTarget:
         result = mode._search_for_target("red bottle")
 
         assert result is False
+
+
+class TestApproachPhaseVerticalCorrection:
+    """Tests for real-time vertical correction during approach loop."""
+
+    @pytest.fixture
+    def mock_context(self):
+        drone = MagicMock()
+        drone.tello.get_battery.return_value = 80
+        drone.tello.get_height.return_value = 100
+        drone.tello.get_lowest_temperature.return_value = 30
+        drone.tello.get_highest_temperature.return_value = 40
+        return {
+            'drone': drone,
+            'ai_client': MagicMock(),
+            'frame_adapter': MagicMock()
+        }
+
+    def test_vertical_move_executed_during_approach(self, mock_context):
+        """move_up/move_down should be called when perception has significant vertical offset."""
+        mode = ExplorationMode(
+            mock_context['drone'],
+            mock_context['ai_client'],
+            mock_context['frame_adapter']
+        )
+        mode.is_running = True
+
+        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
+        mock_context['frame_adapter'].get_frame.return_value = fake_frame
+        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        # Step 1: target visible with significant negative vertical_offset (below center)
+        # offset=-0.5 -> raw=-20cm (Kp=40) -> fires, clamped to min 20cm -> move down 20cm
+        # Step 2: completion
+        mock_context['ai_client'].get_perception.side_effect = [
+            TargetPerception(
+                target_visible=True,
+                horizontal_offset=0.0,
+                vertical_offset=-0.5,
+                relative_size=0.2,
+                confidence=0.8,
+                obstacle_ahead=False
+            ),
+            TargetPerception(
+                target_visible=True,
+                horizontal_offset=0.0,
+                vertical_offset=0.0,
+                relative_size=0.6,  # completion
+                confidence=0.9,
+                obstacle_ahead=False
+            ),
+        ]
+
+        result = mode.approach_phase("red bottle")
+
+        assert result is True
+        # Verify move_down was called (vertical_offset=-0.5 -> down)
+        mock_context['drone'].tello.move_down.assert_called_once_with(20)
+
+
+class TestApproachPhaseLateralStrafe:
+    """Tests for lateral strafe execution during approach loop."""
+
+    @pytest.fixture
+    def mock_context(self):
+        drone = MagicMock()
+        drone.tello.get_battery.return_value = 80
+        drone.tello.get_height.return_value = 100
+        drone.tello.get_lowest_temperature.return_value = 30
+        drone.tello.get_highest_temperature.return_value = 40
+        return {
+            'drone': drone,
+            'ai_client': MagicMock(),
+            'frame_adapter': MagicMock()
+        }
+
+    def test_lateral_move_executed_during_approach(self, mock_context):
+        """move_right should be called when perception has significant horizontal offset in medium zone."""
+        mode = ExplorationMode(
+            mock_context['drone'],
+            mock_context['ai_client'],
+            mock_context['frame_adapter']
+        )
+        mode.is_running = True
+
+        fake_frame = np.zeros((720, 960, 3), dtype=np.uint8)
+        mock_context['frame_adapter'].get_frame.return_value = fake_frame
+        mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        # Step 1: target visible with significant horizontal offset in medium zone
+        # size=0.20 >= strafe_zone_threshold(0.15), offset=0.5 -> raw=25cm -> fires
+        # Step 2: completion
+        mock_context['ai_client'].get_perception.side_effect = [
+            TargetPerception(
+                target_visible=True,
+                horizontal_offset=0.5,
+                vertical_offset=0.0,
+                relative_size=0.20,
+                confidence=0.8,
+                obstacle_ahead=False
+            ),
+            TargetPerception(
+                target_visible=True,
+                horizontal_offset=0.0,
+                vertical_offset=0.0,
+                relative_size=0.6,  # completion
+                confidence=0.9,
+                obstacle_ahead=False
+            ),
+        ]
+
+        result = mode.approach_phase("red bottle")
+
+        assert result is True
+        # Verify move_right was called (offset=0.5 -> strafe right)
+        mock_context['drone'].tello.move_right.assert_called_once_with(25)
+        # No rotation should have been issued
+        mock_context['drone'].tello.rotate_clockwise.assert_not_called()
+        mock_context['drone'].tello.rotate_counter_clockwise.assert_not_called()
 
 
 class TestApproachPhaseSearchRecovery:

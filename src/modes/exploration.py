@@ -11,7 +11,7 @@ from .registry import ModeRegistry
 from src.logger import get_logger
 from src.config import AI, SAFETY
 from src.command_executor import ConnectionLostError
-from src.ai.perception import ApproachPlan, TargetPerception
+from src.ai.perception import TargetPerception
 
 log = get_logger(__name__)
 
@@ -128,36 +128,29 @@ class ExplorationMode(BaseMode):
         # 2. Analysis Phase - Gemini Flash finds target frame (now safe on ground)
         self._broadcast_status("analysis", 0, 1)
         self._broadcast_log("Analyzing captured frames with Gemini Flash...", "AI_DECISION")
-        found, target_frame_index = self.analysis_phase(frames, target)
+        found, target_frame_index, visual_label, lateral_correction_cm, \
+            vertical_correction_cm, estimated_distance_cm = self.analysis_phase(frames, target)
 
         if not found:
             log.warning(f"Target '{target}' not found in recon frames. Ending mission.")
             self._broadcast_log(f"Target '{target}' not found in frames", "WARNING")
             return False
 
-        # Check for shutdown before planning
+        # Check for shutdown before approach
         if self.should_stop():
-            log.warning("Shutdown requested before approach planning, aborting mission")
+            log.warning("Shutdown requested before approach, aborting mission")
             return False
 
         # Calculate rotation BEFORE taking off
         rotation_needed = (target_frame_index - 1) * 90
         log.info(f"Target '{target}' spotted in frame {target_frame_index}!")
         self._broadcast_log(f"Target found in frame {target_frame_index}!", "AI_DECISION")
+        log.info(f"Estimated distance: {estimated_distance_cm}cm")
 
-        # 3. Planning Phase - Gemini Pro plans approach (NEW - while still landed)
-        self._broadcast_status("planning", 0, 1)
-        self._broadcast_log("Planning approach with Gemini Pro...", "AI_DECISION")
-        target_frame = frames[target_frame_index - 1]  # frames are 0-indexed, target_frame_index is 1-indexed
-        approach_plan = self.ai_client.plan_approach(target_frame, target)
-
-        if not approach_plan.target_visible:
-            log.warning("Gemini Pro could not see target in frame for planning, falling back to iterative approach")
-            self._broadcast_log("Planning failed, using iterative approach", "WARNING")
-            approach_plan = None  # Will trigger fallback
-        else:
-            log.info(f"Approach plan: {approach_plan.estimated_distance_cm}cm estimated, {len(approach_plan.approach_steps)} steps")
-            self._broadcast_log(f"Plan: {approach_plan.estimated_distance_cm}cm away, {len(approach_plan.approach_steps)} steps", "AI_DECISION")
+        # Derive perception target: use visual_label for close-range tracking if available
+        perception_target = visual_label if visual_label else target
+        if visual_label:
+            log.info(f"Using visual label for tracking: '{visual_label}'")
 
         # Take off to approach target
         log.info("Taking off to approach target...")
@@ -173,12 +166,18 @@ class ExplorationMode(BaseMode):
 
         # Execute rotation immediately after takeoff (before acquire_target)
         if rotation_needed > 0:
-            log.info(f"Rotating {rotation_needed}° to face target direction...")
-            self._broadcast_log(f"Rotating {rotation_needed}° to face target", "COMMAND")
+            if rotation_needed > 180:
+                direction = "counter_clockwise"
+                angle = 360 - rotation_needed
+            else:
+                direction = "clockwise"
+                angle = rotation_needed
+            log.info(f"Rotating {angle}° {direction} to face target direction...")
+            self._broadcast_log(f"Rotating {angle}° {direction} to face target", "COMMAND")
             try:
-                success = self.executor.rotate("clockwise", rotation_needed)
+                success = self.executor.rotate(direction, angle)
                 if not success:
-                    log.error(f"Failed to rotate {rotation_needed}° to target direction, aborting mission")
+                    log.error(f"Failed to rotate to target direction, aborting mission")
                     self._broadcast_log("Rotation to target failed, aborting", "ERROR")
                     return False
             except ConnectionLostError:
@@ -186,35 +185,52 @@ class ExplorationMode(BaseMode):
                 return False
             self.wait_after_rotation()
 
-        # Start heartbeat BEFORE acquire_target to prevent motor-stop timeout
+        # Execute lateral correction (slide left/right to center in front of target)
+        if lateral_correction_cm != 0 and abs(lateral_correction_cm) >= SAFETY.MIN_MOVE_DISTANCE:
+            direction = "right" if lateral_correction_cm > 0 else "left"
+            amount = min(abs(lateral_correction_cm), 100)
+            log.info(f"Lateral correction: sliding {direction} {amount}cm")
+            self._broadcast_log(f"Sliding {direction} {amount}cm to center on target", "COMMAND")
+            try:
+                self.executor.move(direction, amount)
+            except ConnectionLostError:
+                log.error("Connection lost during lateral correction")
+                return False
+            except Exception as e:
+                log.warning(f"Lateral correction failed (non-fatal): {e}")
+
+        # Execute vertical correction (adjust altitude)
+        if vertical_correction_cm != 0 and abs(vertical_correction_cm) >= SAFETY.MIN_MOVE_DISTANCE:
+            direction = "up" if vertical_correction_cm > 0 else "down"
+            amount = abs(vertical_correction_cm)
+            log.info(f"Vertical correction: moving {direction} {amount}cm")
+            self._broadcast_log(f"Moving {direction} {amount}cm to adjust altitude", "COMMAND")
+            try:
+                self.executor.move(direction, amount)
+            except ConnectionLostError:
+                log.error("Connection lost during vertical correction")
+                return False
+            except Exception as e:
+                log.warning(f"Vertical correction failed (non-fatal): {e}")
+
+        # Start heartbeat BEFORE approach to prevent motor-stop timeout
         # during long perception calls (14-23 seconds)
         self._start_heartbeat()
 
         try:
-            # 4. Acquire target: verify visibility, fine-tune if needed
-            # Pass initial_rotation=0 since we already rotated
-            # Skip redundant verification if approach planning already verified visibility
-            plan_verified = approach_plan is not None and approach_plan.target_visible
-            if not self.acquire_target(target, initial_rotation=0, plan_verified=plan_verified):
-                log.warning(f"Failed to acquire target '{target}'. Ending mission.")
-                self._broadcast_log("Failed to acquire target", "WARNING")
-                return False
-
-            # 5. Approach Phase - use pre-planned approach if available, else fallback to iterative
-            if approach_plan and approach_plan.approach_steps:
-                log.info(f"Phase 4: Executing pre-planned approach ({len(approach_plan.approach_steps)} steps)...")
-                self._broadcast_status("approach", 0, len(approach_plan.approach_steps))
-                self._broadcast_log("Executing pre-planned approach", "AI_DECISION")
-                success = self.execute_planned_approach(approach_plan, target)
-            else:
-                log.info(f"Phase 4: Fallback to iterative approach...")
-                self._broadcast_status("approach", 0, 10)
-                self._broadcast_log("Starting iterative approach", "AI_DECISION")
-                success = self.approach_phase(target)
+            # 3. Approach Phase - iterative perception-action loop
+            # (approach loop handles target loss with search recovery)
+            log.info("Phase 3: Iterative approach...")
+            self._broadcast_status("approach", 0, 15)
+            self._broadcast_log("Starting iterative approach", "AI_DECISION")
+            success = self.approach_phase(perception_target)
 
             if success:
                 log.info(f"Successfully reached '{target}'!")
-                self._broadcast_log(f"Mission complete: reached '{target}'!", "AI_DECISION")
+                self._broadcast_log(f"Approach complete: reached '{target}'!", "AI_DECISION")
+
+                # 5. Inspection Phase - Gemini Pro analyzes close-up
+                self._run_inspection(target)
             else:
                 log.warning(f"Mission ended before reaching '{target}'.")
                 self._broadcast_log(f"Mission ended before reaching target", "WARNING")
@@ -229,7 +245,7 @@ class ExplorationMode(BaseMode):
         Rotate 360 degrees, capturing frames at 90-degree intervals.
 
         Returns:
-            List of captured frames as bytes (empty if shutdown requested)
+            List of resized JPEG bytes for analysis
         """
         import cv2
         log.info("Phase 1: Recon (360° scan)...")
@@ -245,11 +261,9 @@ class ExplorationMode(BaseMode):
             self._broadcast_status("recon", i + 1, 4)
             self._broadcast_log(f"Capturing frame {i+1}/4", "COMMAND")
 
-            # Get raw frame and resize for API (reduces upload size significantly)
             raw_frame = self.frame_adapter.get_frame()
             if raw_frame is not None:
                 resized = self.frame_adapter.resize_for_perception(raw_frame, AI.PERCEPTION_FRAME_WIDTH)
-                # Encode resized frame to JPEG bytes
                 frame_bgr = cv2.cvtColor(resized, cv2.COLOR_RGB2BGR)
                 success, buffer = cv2.imencode('.jpg', frame_bgr)
                 if success:
@@ -274,16 +288,20 @@ class ExplorationMode(BaseMode):
     def analysis_phase(self, frames: list, target: str):
         """
         Analyze captured frames to determine if/where the target is.
-        
+
         Uses structured JSON output from Gemini for reliable parsing.
-        
+        Calls Gemini Pro for spatial positioning instructions when target is found.
+
         Args:
             frames: List of frame bytes from recon
             target: Target description
-            
+
         Returns:
-            Tuple of (found: bool, frame_index: int)
+            Tuple of (found, frame_index, visual_label, lateral_correction_cm,
+                      vertical_correction_cm, estimated_distance_cm)
             frame_index is 1-4 if found, 0 if not found
+            visual_label is a precise visual description for close-range tracking
+            lateral/vertical corrections in cm, estimated_distance_cm for logging
         """
         log.info(f"Phase 2: Analysis (Analyzing {len(frames)} frames)...")
 
@@ -294,12 +312,40 @@ class ExplorationMode(BaseMode):
         CONFIDENCE_THRESHOLD = 0.5
         if result.target_found and result.confidence < CONFIDENCE_THRESHOLD:
             log.warning(f"Detection confidence too low ({result.confidence:.2f} < {CONFIDENCE_THRESHOLD}), treating as not found")
-            return False, 0
-        
+            return False, 0, "", 0, 0, 200
+
         if result.description:
             log.info(f"AI description: {result.description}")
-        
-        return result.target_found, result.frame_index
+
+        visual_label = result.visual_label
+        lateral_correction_cm = 0
+        vertical_correction_cm = 0
+        estimated_distance_cm = 200
+        if result.visual_label:
+            log.info(f"Visual label: {result.visual_label}")
+
+        # Get spatial instruction from Gemini Pro for better positioning
+        if result.target_found and result.frame_index > 0:
+            frame_idx = result.frame_index - 1  # 1-based to 0-based
+            if frame_idx < len(frames):
+                self._broadcast_log("Getting spatial instruction from Gemini Pro...", "AI_DECISION")
+                spatial = self.ai_client.get_spatial_instruction(
+                    frames[frame_idx], target, result.visual_label, result.frame_index
+                )
+                if spatial.visual_label and spatial.confidence >= 0.5:
+                    log.info(f"Pro spatial label: '{spatial.visual_label}'")
+                    visual_label = spatial.visual_label
+                    lateral_correction_cm = spatial.lateral_correction_cm
+                    vertical_correction_cm = spatial.vertical_correction_cm
+                    estimated_distance_cm = spatial.estimated_distance_cm
+                    log.info(f"Spatial corrections: lateral={lateral_correction_cm}cm, "
+                            f"vertical={vertical_correction_cm}cm, "
+                            f"est_distance={estimated_distance_cm}cm")
+                else:
+                    log.info("Pro spatial instruction low confidence, keeping Flash label with no corrections")
+
+        return (result.target_found, result.frame_index, visual_label,
+                lateral_correction_cm, vertical_correction_cm, estimated_distance_cm)
 
     def _get_perception_with_timeout(self, frame: bytes, target: str, timeout: int = PERCEPTION_TIMEOUT):
         """
@@ -409,7 +455,7 @@ class ExplorationMode(BaseMode):
             log.error("Connection lost during search reset rotation")
         return False
 
-    def acquire_target(self, target: str, initial_rotation: int = 0, max_search_attempts: int = 6, plan_verified: bool = False) -> bool:
+    def acquire_target(self, target: str, initial_rotation: int = 0, max_search_attempts: int = 6) -> bool:
         """
         Rotate to face target direction, verify visibility, search if needed.
 
@@ -458,12 +504,6 @@ class ExplorationMode(BaseMode):
         # (Rotation may have been done externally when initial_rotation=0)
         if self.should_stop():
             return False
-
-        # Skip verification if target was already verified by approach planning
-        if plan_verified:
-            log.info("Target visibility pre-verified by approach planning, proceeding to approach...")
-            self._broadcast_log("Target pre-verified, proceeding", "AI_DECISION")
-            return True
 
         log.info("Verifying target visibility at current position...")
         self._broadcast_log("Analyzing current view...", "AI_DECISION")
@@ -530,7 +570,7 @@ class ExplorationMode(BaseMode):
 
         controller = ApproachController(ControllerConfig())
         self.is_running = True
-        max_steps = 6  # Reduced from 10 since larger movements per step
+        max_steps = 15  # Headroom for noisy perception (watchdog limits actual steps)
         step = 0
         not_visible_count = 0
 
@@ -558,9 +598,7 @@ class ExplorationMode(BaseMode):
                     log.safety("Safety check failed during approach - landing")
                     return False
 
-            step += 1
-            log.info(f"Approach Step {step}/{max_steps} (elapsed: {elapsed:.1f}s)")
-            self._broadcast_status("approach", step, max_steps)
+            log.info(f"Approach attempt (step {step}/{max_steps}, elapsed: {elapsed:.1f}s)")
 
             # 1. Capture frame (full resolution for recording/display)
             frame = self.frame_adapter.get_frame()
@@ -586,6 +624,11 @@ class ExplorationMode(BaseMode):
                 log.warning("Perception timeout or failed, skipping step")
                 self._broadcast_log("Perception timeout, retrying...", "WARNING")
                 continue
+
+            # Count step only after successful perception (API failures don't consume steps)
+            step += 1
+            log.info(f"Approach Step {step}/{max_steps}")
+            self._broadcast_status("approach", step, max_steps)
 
             # Broadcast perception to dashboard
             self._broadcast_perception(perception)
@@ -636,6 +679,22 @@ class ExplorationMode(BaseMode):
                     # Use shorter stabilization during approach phase
                     self.wait_after_rotation(SAFETY.APPROACH_ROTATION_STABILIZATION_TIME)
 
+                # 9.5. Execute vertical correction
+                if output.vertical_cm != 0:
+                    direction = "up" if output.vertical_cm > 0 else "down"
+                    amount = abs(output.vertical_cm)
+                    log.command(f"Moving {direction} {amount}cm")
+                    self._broadcast_log(f"Moving {direction} {amount}cm", "COMMAND")
+                    self.executor.move(direction, amount)
+
+                # 9.7. Execute lateral correction (strafe)
+                if output.lateral_cm != 0:
+                    direction = "right" if output.lateral_cm > 0 else "left"
+                    amount = abs(output.lateral_cm)
+                    log.command(f"Moving {direction} {amount}cm")
+                    self._broadcast_log(f"Moving {direction} {amount}cm", "COMMAND")
+                    self.executor.move(direction, amount)
+
                 # 10. Execute forward movement (only if roughly centered)
                 if output.forward_cm > 0:
                     log.command(f"Moving forward {output.forward_cm}cm")
@@ -653,177 +712,39 @@ class ExplorationMode(BaseMode):
         log.warning(f"Max steps ({max_steps}) reached without reaching target")
         return False
 
-    def execute_planned_approach(self, plan: ApproachPlan, target: str) -> bool:
+    def _run_inspection(self, target: str) -> None:
         """
-        Execute pre-planned approach with mid-step visual corrections.
+        Capture close-up frame and send to Gemini Pro for visual inspection.
 
-        After each planned step, captures a frame, gets perception from Gemini
-        Flash, and applies corrective rotation if the target has drifted
-        off-center. Gracefully degrades on API failure (continues blind).
+        Called after approach succeeds while drone is still flying.
+        Results are broadcast to the dashboard.
 
         Args:
-            plan: ApproachPlan with pre-computed approach steps
-            target: Target description for visual correction
-
-        Returns:
-            True if target reached, False if failed/aborted
-        """
-        from src.controllers.approach_controller import ApproachController, ControllerConfig
-
-        controller = ApproachController(ControllerConfig())
-        loop_start = time.time()
-
-        log.info(f"Executing {len(plan.approach_steps)} planned steps (with visual correction)")
-        log.info(f"Plan: {plan.estimated_distance_cm}cm estimated, reasoning: {plan.reasoning}")
-        self._broadcast_log(f"Approach: {plan.estimated_distance_cm}cm estimated", "AI_DECISION")
-
-        for i, step in enumerate(plan.approach_steps):
-            if self.should_stop():
-                log.warning("Shutdown requested during planned approach")
-                return False
-
-            # Watchdog check
-            elapsed = time.time() - loop_start
-            if elapsed > APPROACH_WATCHDOG_TIMEOUT:
-                log.error(f"Approach watchdog timeout ({APPROACH_WATCHDOG_TIMEOUT}s) - aborting")
-                return False
-
-            # Periodic safety check
-            if i > 0 and i % 3 == 0:
-                if not self.check_safety():
-                    log.safety("Safety check failed during planned approach - landing")
-                    return False
-
-            self._broadcast_status("approach", i + 1, len(plan.approach_steps))
-            log.info(f"Step {i + 1}/{len(plan.approach_steps)}: {step.action} {step.value}")
-
-            # Execute the planned step
-            try:
-                if step.action == 'forward':
-                    distance = min(step.value, SAFETY.MAX_MOVE_DISTANCE)
-                    distance = max(distance, SAFETY.MIN_MOVE_DISTANCE)
-                    log.command(f"Moving forward {distance}cm")
-                    self._broadcast_log(f"Moving forward {distance}cm", "COMMAND")
-                    self.executor.move('forward', distance)
-                elif step.action == 'rotate_cw':
-                    angle = min(step.value, SAFETY.MAX_ROTATION_ANGLE)
-                    log.command(f"Rotating clockwise {angle}°")
-                    self._broadcast_log(f"Rotating clockwise {angle}°", "COMMAND")
-                    self.executor.rotate('clockwise', angle)
-                elif step.action == 'rotate_ccw':
-                    angle = min(step.value, SAFETY.MAX_ROTATION_ANGLE)
-                    log.command(f"Rotating counter-clockwise {angle}°")
-                    self._broadcast_log(f"Rotating counter-clockwise {angle}°", "COMMAND")
-                    self.executor.rotate('counter_clockwise', angle)
-                else:
-                    log.warning(f"Unknown action in plan: {step.action}, skipping")
-                    continue
-            except ConnectionLostError:
-                log.error("Connection lost during planned approach")
-                self.stop()
-                return False
-
-            # Stabilize after movement
-            self.wait_and_stabilize(SAFETY.APPROACH_STABILIZATION_TIME)
-
-            # Mid-step visual correction
-            perception = self._get_mid_step_perception(target)
-
-            if perception is None:
-                # Graceful degradation: continue with next planned step
-                log.warning("Mid-step perception failed, continuing with plan")
-                self._broadcast_log("Perception unavailable, continuing blind", "WARNING")
-                continue
-
-            # Evaluate perception with controller
-            output = controller.compute(perception)
-
-            # Early completion: target close and centered
-            if output.should_complete:
-                log.info(f"Target reached during planned approach! ({output.reason})")
-                self._broadcast_log(f"Target reached! {output.reason}", "AI_DECISION")
-                return True
-
-            # Obstacle detected
-            if output.should_abort:
-                log.warning(f"Obstacle detected during planned approach: {output.reason}")
-                self._broadcast_log(f"Obstacle detected: {output.reason}", "WARNING")
-                return False
-
-            # Target not visible: fall back to iterative approach
-            if not perception.target_visible:
-                log.warning("Target lost during planned approach, falling back to iterative approach")
-                self._broadcast_log("Target lost, switching to iterative approach", "WARNING")
-                return self.approach_phase(target)
-
-            # Apply corrective rotation if off-center
-            if output.rotate_degrees != 0:
-                direction = "clockwise" if output.rotate_degrees > 0 else "counter_clockwise"
-                angle = abs(output.rotate_degrees)
-                log.info(f"Correction: rotating {direction} {angle}° (offset={perception.horizontal_offset:.2f}, size={perception.relative_size:.2f}, conf={perception.confidence:.2f})")
-                self._broadcast_log(f"Correcting heading: {direction} {angle}°", "AI_DECISION")
-                try:
-                    self.executor.rotate(direction, angle)
-                    self.wait_after_rotation(SAFETY.APPROACH_ROTATION_STABILIZATION_TIME)
-                except ConnectionLostError:
-                    log.error("Connection lost during corrective rotation")
-                    self.stop()
-                    return False
-
-        # All steps executed, verify arrival
-        log.info("All planned steps complete, verifying arrival...")
-        self._broadcast_log("Verifying arrival...", "AI_DECISION")
-        return self._verify_arrival(target)
-
-    def _verify_arrival(self, target: str) -> bool:
-        """
-        Single perception check to verify we reached the target.
-
-        Uses Gemini Flash for quick verification after pre-planned approach.
-
-        Args:
-            target: Target description
-
-        Returns:
-            True if target is close (relative_size > 0.4), False otherwise
+            target: Description of what the drone was looking for
         """
         import cv2
 
+        self._broadcast_status("inspection", 0, 1)
+        self._broadcast_log("Capturing close-up for inspection...", "AI_DECISION")
+
         frame = self.frame_adapter.get_frame()
         if frame is None:
-            log.warning("No frame available for arrival verification")
-            return False
+            self._broadcast_log("No frame available for inspection", "WARNING")
+            return
 
-        # Resize and encode frame
-        resized = self.frame_adapter.resize_for_perception(frame, AI.APPROACH_FRAME_WIDTH)
-        frame_bgr = cv2.cvtColor(resized, cv2.COLOR_RGB2BGR)
+        frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
         success, buffer = cv2.imencode('.jpg', frame_bgr)
         if not success:
-            log.warning("Failed to encode frame for verification")
-            return False
+            self._broadcast_log("Failed to encode frame for inspection", "WARNING")
+            return
 
         frame_bytes = buffer.tobytes()
-        perception = self._get_perception_with_timeout(frame_bytes, target)
 
-        if perception is None:
-            log.warning("Verification perception timeout")
-            return False
+        self._broadcast_log("Analyzing target with Gemini Pro...", "AI_DECISION")
+        result = self.ai_client.inspect_target(frame_bytes, target)
 
-        self._broadcast_perception(perception)
-
-        # Check if we're close enough (relative_size > 0.15 = close)
-        CLOSE_THRESHOLD = 0.15
-        if perception.target_visible and perception.relative_size > CLOSE_THRESHOLD:
-            log.info(f"Arrival verified: target is close (size={perception.relative_size:.2f})")
-            self._broadcast_log(f"Target reached! (size={perception.relative_size:.2f})", "AI_DECISION")
-            return True
-        elif perception.target_visible:
-            log.info(f"Target in view (size={perception.relative_size:.2f} < {CLOSE_THRESHOLD})")
-            self._broadcast_log(f"Target in view (size={perception.relative_size:.2f})", "AI_DECISION")
-            # Partial success - target is still visible
-            return True  # Consider this success for hackathon demo
-        else:
-            log.warning("Target not visible in verification frame")
-            self._broadcast_log("Target not visible at end of approach", "WARNING")
-            return False
+        self._broadcast_status("inspection", 1, 1)
+        self._broadcast_log(f"INSPECTION RESULT: {result.description}", "AI_DECISION")
+        for finding in result.findings:
+            self._broadcast_log(f"  Finding: {finding}", "AI_DECISION")
 

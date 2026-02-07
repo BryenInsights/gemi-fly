@@ -82,12 +82,30 @@ class FrameConfig:
     EXPECTED_HEIGHT: int = 720  # Expected Tello frame height
 
 
+@dataclass(frozen=True)
+class MissionConfig:
+    """Mission-phase constants for exploration mode."""
+    approach_watchdog_timeout: int = 120
+    perception_timeout: int = 30
+    confidence_threshold: float = 0.5
+    max_approach_steps: int = 15
+    recon_frame_count: int = 4
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    """Web dashboard settings."""
+    frame_streaming_fps: int = 10
+
+
 # Singleton instances for easy access
 VIDEO = VideoConfig()
 SAFETY = SafetyConfig()
 AI = AIConfig()
 DRONE = DroneConfig()
 FRAME = FrameConfig()
+MISSION = MissionConfig()
+WEB = WebConfig()
 
 
 # Legacy exports for backward compatibility

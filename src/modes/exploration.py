@@ -10,14 +10,14 @@ from typing import Optional
 from .base import BaseMode
 from .registry import ModeRegistry
 from src.logger import get_logger
-from src.config import AI, SAFETY
+from src.config import AI, SAFETY, MISSION
 from src.command_executor import ConnectionLostError
 from src.ai.perception import TargetPerception
 
 log = get_logger(__name__)
 
 # Watchdog timeout for approach loop (2 minutes max)
-APPROACH_WATCHDOG_TIMEOUT = 120
+APPROACH_WATCHDOG_TIMEOUT = MISSION.approach_watchdog_timeout
 # Timeout for individual perception calls
 PERCEPTION_TIMEOUT = AI.PERCEPTION_TIMEOUT_SEC
 
@@ -302,7 +302,7 @@ class ExplorationMode(BaseMode):
         log.info("Phase 1: Recon (360° scan)...")
         frames = []
 
-        for i in range(4):
+        for i in range(MISSION.recon_frame_count):
             # Check for shutdown before each rotation
             if self.should_stop():
                 log.warning("Shutdown requested, aborting recon phase")
@@ -361,9 +361,8 @@ class ExplorationMode(BaseMode):
         result = self.ai_client.analyze_frames(frames, target)
 
         # Reject low-confidence detections
-        CONFIDENCE_THRESHOLD = 0.5
-        if result.target_found and result.confidence < CONFIDENCE_THRESHOLD:
-            log.warning(f"Detection confidence too low ({result.confidence:.2f} < {CONFIDENCE_THRESHOLD}), treating as not found")
+        if result.target_found and result.confidence < MISSION.confidence_threshold:
+            log.warning(f"Detection confidence too low ({result.confidence:.2f} < {MISSION.confidence_threshold}), treating as not found")
             return False, 0, "", 0, 0, 200, False
 
         if result.description:
@@ -633,7 +632,7 @@ class ExplorationMode(BaseMode):
 
         controller = ApproachController(ControllerConfig())
         self.is_running = True
-        max_steps = 15  # Headroom for noisy perception (watchdog limits actual steps)
+        max_steps = MISSION.max_approach_steps
         step = 0
         not_visible_count = 0
 

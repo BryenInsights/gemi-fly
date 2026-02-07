@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.logger import get_logger
+from src.config import WEB
 from src.web.broadcaster import ConnectionManager, DashboardBroadcaster
 
 log = get_logger(__name__)
@@ -56,7 +57,7 @@ async def frame_streaming_task():
                 frame_b64 = frame_adapter.get_frame_base64()
                 if frame_b64:
                     await broadcaster.send_frame(frame_b64)
-            await asyncio.sleep(0.1)  # ~10 FPS
+            await asyncio.sleep(1 / WEB.frame_streaming_fps)  # ~10 FPS
         except Exception as e:
             log.debug(f"Frame streaming error: {e}")
             await asyncio.sleep(0.5)

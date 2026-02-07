@@ -15,6 +15,8 @@ class ControllerConfig:
     Adjust these based on drone behavior:
     - Higher Kp = faster response, risk of oscillation
     - Lower Kp = slower convergence, more stable
+
+    Controller gains — domain-specific, intentionally co-located with controller logic
     """
     # Rotation control
     Kp_rotation: float = 25.0       # degrees per unit offset (offset * Kp = rotation)

@@ -535,18 +535,25 @@ Analyze the frame and provide:
 
 1. visual_label: A precise visual description that uniquely identifies this target for close-range tracking (color, shape, size, texture, position relative to other objects).
 
-2. lateral_correction_cm: How far left or right the drone should slide to align directly in front of the target.
+2. space_constrained: Whether the environment appears confined.
+   - True if walls, obstacles, or furniture are visible close to where the drone would slide laterally (within ~50cm to the sides)
+   - True if the space appears to be a narrow corridor, small room corner, or cluttered area
+   - False if the space appears open with clear lateral clearance
+   - When True, the drone will rotate to face the target instead of sliding sideways
+
+3. lateral_correction_cm: How far left or right the drone should slide to align directly in front of the target.
    - Positive value = target is to the RIGHT of center, drone should slide RIGHT
    - Negative value = target is to the LEFT of center, drone should slide LEFT
    - 0 = target is roughly centered
-   - Range: -100 to +100 cm
+   - Range: -50 to +50 cm
+   - Be conservative: prefer smaller corrections, the approach loop will fine-tune
 
-3. vertical_correction_cm: How far up or down to adjust altitude.
+4. vertical_correction_cm: How far up or down to adjust altitude.
    - Positive = move UP, negative = move DOWN
    - 0 = altitude looks good
    - Range: -30 to +30 cm
 
-4. estimated_distance_cm: Rough distance from drone to target (50-500 cm).
+5. estimated_distance_cm: Rough distance from drone to target (50-500 cm).
 
 Output ONLY valid JSON matching the schema."""
 

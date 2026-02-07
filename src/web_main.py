@@ -14,7 +14,6 @@ import time
 import signal
 import atexit
 import threading
-import asyncio
 from typing import Optional
 from dotenv import load_dotenv
 
@@ -46,6 +45,11 @@ _state_machine_instance: Optional[StateMachine] = None
 _executor_instance: Optional[CommandExecutor] = None
 _mission_complete: Optional[threading.Event] = None
 _broadcaster: Optional[DashboardBroadcaster] = None
+
+# Start signaling: WebSocket handler writes params, sets event; main thread waits
+_start_requested: Optional[threading.Event] = None
+_start_params: dict = {}
+_start_lock = threading.Lock()
 
 
 def _emergency_shutdown(signum=None, frame=None):
@@ -110,7 +114,11 @@ def handle_web_command(action: str, message: dict):
         target = message.get("target", "red bottle")
         mode = message.get("mode", "exploration")
         log.info(f"Start requested: mode={mode}, target={target}")
-        # Start would trigger a new mission - could be implemented as needed
+        with _start_lock:
+            _start_params["target"] = target
+            _start_params["mode_name"] = mode
+        if _start_requested:
+            _start_requested.set()
 
 
 def run_mission_thread(
@@ -213,20 +221,21 @@ def run_telemetry_thread(
 
 def main():
     """Main entry point for web dashboard mode."""
-    global _drone_instance, _state_machine_instance, _executor_instance, _mission_complete, _broadcaster
+    global _drone_instance, _state_machine_instance, _executor_instance
+    global _mission_complete, _broadcaster, _start_requested
 
     load_dotenv()
 
-    # Parse arguments
-    mode_name = "exploration"
-    target = "red bottle"
+    # Parse optional CLI arguments (defaults used if omitted)
+    default_mode = "exploration"
+    default_target = "red bottle"
 
     if len(sys.argv) > 1:
-        mode_name = sys.argv[1]
+        default_mode = sys.argv[1]
     if len(sys.argv) > 2:
-        target = " ".join(sys.argv[2:])
+        default_target = " ".join(sys.argv[2:])
 
-    log.info(f"Starting web dashboard: mode='{mode_name}', target='{target}'")
+    log.info(f"Starting web dashboard (defaults: mode='{default_mode}', target='{default_target}')")
 
     # Initialize state machine
     state_machine = StateMachine()
@@ -246,10 +255,7 @@ def main():
     # Initialize error handler early
     error_handler = ErrorHandler(drone, state_machine)
 
-    mission_thread = None
-    telemetry_thread = None
     safety_guard = None
-    uvicorn_thread = None
 
     try:
         # Connect to drone
@@ -270,15 +276,9 @@ def main():
         # Initialize components
         safety_guard = SafetyGuard(drone.tello)
         executor = CommandExecutor(drone.tello, drone.stats, safety_guard, drone)
-        _executor_instance = executor  # Store for signal handlers
+        _executor_instance = executor
         ai_client = GeminiClient()
         frame_adapter = FrameCaptureAdapter(drone.frame_read)
-
-        # Wire broadcaster to AI client (done after broadcaster is available below)
-
-        # Create mission_complete event
-        mission_complete = threading.Event()
-        _mission_complete = mission_complete
 
         # Set up web server integration
         set_frame_adapter(frame_adapter)
@@ -305,89 +305,127 @@ def main():
         # Wait for server to start and get broadcaster
         time.sleep(1.0)
 
-        # Get the broadcaster from the server module
-        # We need to get it from the lifespan context
         from src.web import server
         broadcaster = server.broadcaster
         _broadcaster = broadcaster
-
-        if broadcaster:
-            # Set the event loop for sync-to-async bridging
-            # The uvicorn server creates its own event loop
-            pass  # Event loop is set during lifespan
 
         # Wire broadcaster to AI client for structured result streaming
         if broadcaster:
             ai_client.set_broadcaster(broadcaster)
 
-        # Get mode class from registry
-        try:
-            ModeClass = ModeRegistry.get_or_raise(mode_name)
-        except KeyError as e:
-            log.error(str(e))
-            available = ModeRegistry.list_modes()
-            log.info(f"Available modes: {available}")
-            drone.cleanup()
-            sys.exit(1)
+        # ── Phase 2: Wait-for-Start loop ────────────────────────
+        _start_requested = threading.Event()
 
-        # Initialize mode with broadcaster for web dashboard updates
-        mode = ModeClass(
-            drone=drone,
-            ai_client=ai_client,
-            frame_adapter=frame_adapter,
-            command_executor=executor,
-            shutdown_event=mission_complete,
-            broadcaster=broadcaster
-        )
-
-        log.info(f"Mode '{mode_name}' initialized with web dashboard")
-
-        # Start telemetry thread
+        # Broadcast READY status so dashboard shows the idle/ready state
         if broadcaster:
-            telemetry_thread = threading.Thread(
-                target=run_telemetry_thread,
-                args=(safety_guard, broadcaster, mission_complete),
-                daemon=True
-            )
-            telemetry_thread.start()
+            broadcaster.send_status_sync("READY", "", 0, 0, default_target)
+            broadcaster.send_log_sync("Drone connected. Enter a target and click Start.", "INFO")
 
-        # Start mission thread
-        mission_success = []
-
-        mission_thread = threading.Thread(
-            target=run_mission_thread,
-            args=(mode, target, drone, executor, state_machine, error_handler,
-                  mission_complete, mission_success, broadcaster),
-            daemon=False
-        )
-        mission_thread.start()
-
-        # Main thread: wait for mission completion or interrupt
-        log.info("Mission running. Open http://localhost:8000 in browser.")
-        log.info("Press Ctrl+C to emergency stop.")
+        log.info("System ready. Open http://localhost:8000 and click Start.")
+        log.info("Press Ctrl+C to shut down.")
 
         try:
-            while not mission_complete.is_set():
-                time.sleep(0.1)
+            while True:
+                # Block until the dashboard sends a start command (or Ctrl+C)
+                while not _start_requested.is_set():
+                    _start_requested.wait(timeout=0.5)
+
+                # Read start params
+                _start_requested.clear()
+                with _start_lock:
+                    target = _start_params.get("target", default_target)
+                    mode_name = _start_params.get("mode_name", default_mode)
+
+                log.info(f"Mission starting: mode='{mode_name}', target='{target}'")
+
+                # Resolve mode
+                try:
+                    ModeClass = ModeRegistry.get_or_raise(mode_name)
+                except KeyError as e:
+                    log.error(str(e))
+                    if broadcaster:
+                        broadcaster.send_log_sync(f"Unknown mode: {mode_name}", "ERROR")
+                        broadcaster.send_status_sync("READY", "", 0, 0, target)
+                    continue
+
+                # Reset state machine for new mission
+                state_machine.reset()
+                state_machine.transition(MissionState.CONNECTING, "new mission")
+                state_machine.transition(MissionState.CONNECTED, "already connected")
+
+                # Create per-mission events
+                mission_complete = threading.Event()
+                _mission_complete = mission_complete
+                telemetry_stop = threading.Event()
+
+                # Create mode instance
+                mode = ModeClass(
+                    drone=drone,
+                    ai_client=ai_client,
+                    frame_adapter=frame_adapter,
+                    command_executor=executor,
+                    shutdown_event=mission_complete,
+                    broadcaster=broadcaster
+                )
+
+                log.info(f"Mode '{mode_name}' initialized for target '{target}'")
+
+                # Start telemetry thread for this mission
+                telemetry_thread = None
+                if broadcaster:
+                    telemetry_thread = threading.Thread(
+                        target=run_telemetry_thread,
+                        args=(safety_guard, broadcaster, telemetry_stop),
+                        daemon=True
+                    )
+                    telemetry_thread.start()
+
+                # Start mission thread
+                mission_success = []
+                mission_thread = threading.Thread(
+                    target=run_mission_thread,
+                    args=(mode, target, drone, executor, state_machine,
+                          error_handler, mission_complete, mission_success,
+                          broadcaster),
+                    daemon=False
+                )
+                mission_thread.start()
+
+                # Wait for mission completion
+                while not mission_complete.is_set():
+                    mission_complete.wait(timeout=0.5)
+
+                # Join mission thread
+                if mission_thread.is_alive():
+                    log.info("Waiting for mission thread to complete...")
+                    mission_thread.join(timeout=15)
+                    if mission_thread.is_alive():
+                        log.error("Mission thread stuck - forcing emergency landing")
+                        try:
+                            drone.emergency_land(state_machine, executor)
+                        except Exception as e:
+                            log.error(f"Forced emergency landing failed: {e}")
+
+                # Stop telemetry for this mission cycle
+                telemetry_stop.set()
+                if telemetry_thread and telemetry_thread.is_alive():
+                    telemetry_thread.join(timeout=5)
+
+                # Return to READY for the next mission
+                final_status = "success" if mission_success and mission_success[0] else "completed"
+                log.info(f"Mission finished ({final_status}). Ready for next mission.")
+                if broadcaster:
+                    broadcaster.send_status_sync("READY", "", 0, 0, "")
+                    broadcaster.send_log_sync("Ready for next mission.", "INFO")
 
         except KeyboardInterrupt:
-            log.warning("Interrupted by user (Ctrl+C). Emergency landing...")
-            mission_complete.set()
-            error_handler.handle(
-                KeyboardInterrupt("User interrupt"),
-                context="main loop"
-            )
-
-        # Wait for mission thread
-        if mission_thread and mission_thread.is_alive():
-            log.info("Waiting for mission thread to complete...")
-            mission_thread.join(timeout=15)
-            if mission_thread.is_alive():
-                log.error("Mission thread stuck - forcing emergency landing")
-                try:
-                    drone.emergency_land(state_machine, executor)
-                except Exception as e:
-                    log.error(f"Forced emergency landing failed: {e}")
+            log.warning("Interrupted by user (Ctrl+C). Shutting down...")
+            if _mission_complete and not _mission_complete.is_set():
+                _mission_complete.set()
+                error_handler.handle(
+                    KeyboardInterrupt("User interrupt"),
+                    context="main loop"
+                )
 
     finally:
         # Record final stats
@@ -402,7 +440,7 @@ def main():
         drone.print_report()
 
         # Print state history
-        log.info(f"Mission duration: {state_machine.get_duration():.1f}s")
+        log.info(f"Session duration: {state_machine.get_duration():.1f}s")
         log.info(f"Final state: {state_machine.state.value}")
 
 

@@ -85,11 +85,102 @@ body {
     }
 }
 
+/* ── Splash Overlay ─────────────────────────────────────── */
+
+.splash-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: var(--bg-body);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    transition: opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.splash-overlay.fade-out {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.splash-overlay.hidden {
+    display: none;
+}
+
+.splash-logo {
+    height: 140px;
+    width: auto;
+    border-radius: var(--radius-lg);
+    opacity: 0;
+    transform: scale(0.8);
+    animation: splashLogoIn 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.15s forwards;
+}
+
+@keyframes splashLogoIn {
+    from {
+        opacity: 0;
+        transform: scale(0.8);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.splash-logo.animate-to-header {
+    animation: logoToHeader 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes logoToHeader {
+    0% {
+        opacity: 1;
+        transform: translate(0, 0) scale(1);
+    }
+    70% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+        transform: translate(var(--logo-tx, -40vw), var(--logo-ty, -40vh)) scale(0.23);
+    }
+}
+
+/* ── Dashboard boot sequence (hidden until splash completes) */
+
 .dashboard {
     display: flex;
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
+}
+
+/* Before animation starts, hide dashboard elements */
+.dashboard.boot-pending .header,
+.dashboard.boot-pending .phase-timeline-wrapper,
+.dashboard.boot-pending .main-content {
+    opacity: 0;
+}
+
+/* Brand text hidden until logo lands, revealed separately */
+.brand-text.boot-hidden {
+    opacity: 0;
+}
+
+/* ── Brand text reveal animation */
+@keyframes brandTextReveal {
+    from {
+        opacity: 0;
+        transform: translateX(-8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
+
+.brand-text.reveal {
+    animation: brandTextReveal 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* ── Header ──────────────────────────────────────────────── */
@@ -101,8 +192,11 @@ body {
     padding: 10px 28px;
     background-color: var(--bg-surface);
     border-bottom: 1px solid var(--border-primary);
-    animation: fadeUp 0.5s var(--ease-out) both;
     flex-shrink: 0;
+}
+
+.header.boot-reveal {
+    animation: fadeUp 0.5s var(--ease-out) both;
 }
 
 .header-brand {
@@ -208,8 +302,11 @@ body {
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border-primary);
     padding: 10px 28px;
-    animation: fadeUp 0.5s var(--ease-out) 0.05s both;
     flex-shrink: 0;
+}
+
+.phase-timeline-wrapper.boot-reveal {
+    animation: fadeUp 0.5s var(--ease-out) 0.1s both;
 }
 
 .phase-timeline {
@@ -365,7 +462,10 @@ body {
     padding: 16px 28px 16px;
     flex: 1;
     min-height: 0;
-    animation: fadeUp 0.5s var(--ease-out) 0.1s both;
+}
+
+.main-content.boot-reveal {
+    animation: fadeUp 0.5s var(--ease-out) 0.2s both;
 }
 
 /* ── Video Section ───────────────────────────────────────── */
@@ -844,6 +944,11 @@ body {
 }
 
 .status-badge.complete {
+    background-color: var(--accent-green-soft);
+    color: var(--accent-green);
+}
+
+.status-badge.ready {
     background-color: var(--accent-green-soft);
     color: var(--accent-green);
 }

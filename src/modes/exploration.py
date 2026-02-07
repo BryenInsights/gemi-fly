@@ -2,6 +2,7 @@
 Exploration mode for finding and approaching a target.
 """
 
+import math
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
@@ -143,7 +144,8 @@ class ExplorationMode(BaseMode):
         self._broadcast_status("analysis", 0, 1)
         self._broadcast_log("Analyzing captured frames with Gemini Flash...", "AI_DECISION")
         found, target_frame_index, visual_label, lateral_correction_cm, \
-            vertical_correction_cm, estimated_distance_cm = self.analysis_phase(frames, target)
+            vertical_correction_cm, estimated_distance_cm, \
+            space_constrained = self.analysis_phase(frames, target)
         self._phase_log.append("analysis")
 
         if not found:
@@ -179,6 +181,22 @@ class ExplorationMode(BaseMode):
         # Wait for IMU stabilization before movement commands (prevents "Not joystick" errors)
         self.wait_after_takeoff()
 
+        # If space is constrained, convert lateral correction to rotation offset
+        if space_constrained and lateral_correction_cm != 0:
+            rotation_offset = int(math.degrees(
+                math.atan2(abs(lateral_correction_cm), estimated_distance_cm)
+            ))
+            if lateral_correction_cm < 0:
+                rotation_offset = -rotation_offset  # Target is left → rotate CCW
+            log.info(f"Space constrained: converting lateral {lateral_correction_cm}cm "
+                     f"to rotation offset {rotation_offset}°")
+            self._broadcast_log(
+                f"Confined space: converting {lateral_correction_cm}cm lateral to "
+                f"{rotation_offset}° rotation", "AI_DECISION"
+            )
+            rotation_needed += rotation_offset  # Adjust base rotation
+            lateral_correction_cm = 0  # Skip blind lateral slide
+
         # Execute rotation immediately after takeoff (before acquire_target)
         if rotation_needed > 0:
             if rotation_needed > 180:
@@ -199,11 +217,27 @@ class ExplorationMode(BaseMode):
                 log.error("Connection lost during initial rotation")
                 return False
             self.wait_after_rotation()
+        elif rotation_needed < 0:
+            # Negative rotation_needed means rotate CCW (from space_constrained offset)
+            angle = abs(rotation_needed)
+            log.info(f"Rotating {angle}° counter_clockwise to face target direction...")
+            self._broadcast_log(f"Rotating {angle}° counter_clockwise to face target", "COMMAND")
+            try:
+                success = self.executor.rotate("counter_clockwise", angle)
+                if not success:
+                    log.error(f"Failed to rotate to target direction, aborting mission")
+                    self._broadcast_log("Rotation to target failed, aborting", "ERROR")
+                    return False
+            except ConnectionLostError:
+                log.error("Connection lost during initial rotation")
+                return False
+            self.wait_after_rotation()
 
         # Execute lateral correction (slide left/right to center in front of target)
+        # Safety clamp at 50cm even for open spaces
         if lateral_correction_cm != 0 and abs(lateral_correction_cm) >= SAFETY.MIN_MOVE_DISTANCE:
             direction = "right" if lateral_correction_cm > 0 else "left"
-            amount = min(abs(lateral_correction_cm), 100)
+            amount = min(abs(lateral_correction_cm), 50)
             log.info(f"Lateral correction: sliding {direction} {amount}cm")
             self._broadcast_log(f"Sliding {direction} {amount}cm to center on target", "COMMAND")
             try:
@@ -315,10 +349,11 @@ class ExplorationMode(BaseMode):
 
         Returns:
             Tuple of (found, frame_index, visual_label, lateral_correction_cm,
-                      vertical_correction_cm, estimated_distance_cm)
+                      vertical_correction_cm, estimated_distance_cm, space_constrained)
             frame_index is 1-4 if found, 0 if not found
             visual_label is a precise visual description for close-range tracking
             lateral/vertical corrections in cm, estimated_distance_cm for logging
+            space_constrained is True if environment is confined
         """
         log.info(f"Phase 2: Analysis (Analyzing {len(frames)} frames)...")
 
@@ -329,7 +364,7 @@ class ExplorationMode(BaseMode):
         CONFIDENCE_THRESHOLD = 0.5
         if result.target_found and result.confidence < CONFIDENCE_THRESHOLD:
             log.warning(f"Detection confidence too low ({result.confidence:.2f} < {CONFIDENCE_THRESHOLD}), treating as not found")
-            return False, 0, "", 0, 0, 200
+            return False, 0, "", 0, 0, 200, False
 
         if result.description:
             log.info(f"AI description: {result.description}")
@@ -338,6 +373,7 @@ class ExplorationMode(BaseMode):
         lateral_correction_cm = 0
         vertical_correction_cm = 0
         estimated_distance_cm = 200
+        space_constrained = False
         if result.visual_label:
             log.info(f"Visual label: {result.visual_label}")
 
@@ -362,14 +398,17 @@ class ExplorationMode(BaseMode):
                     lateral_correction_cm = spatial.lateral_correction_cm
                     vertical_correction_cm = spatial.vertical_correction_cm
                     estimated_distance_cm = spatial.estimated_distance_cm
+                    space_constrained = spatial.space_constrained
                     log.info(f"Spatial corrections: lateral={lateral_correction_cm}cm, "
                             f"vertical={vertical_correction_cm}cm, "
-                            f"est_distance={estimated_distance_cm}cm")
+                            f"est_distance={estimated_distance_cm}cm, "
+                            f"space_constrained={space_constrained}")
                 else:
                     log.info("Pro spatial instruction low confidence, keeping Flash label with no corrections")
 
         return (result.target_found, result.frame_index, visual_label,
-                lateral_correction_cm, vertical_correction_cm, estimated_distance_cm)
+                lateral_correction_cm, vertical_correction_cm, estimated_distance_cm,
+                space_constrained)
 
     def _get_perception_with_timeout(self, frame: bytes, target: str, timeout: int = PERCEPTION_TIMEOUT):
         """

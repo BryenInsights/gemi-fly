@@ -133,11 +133,17 @@ class SpatialInstructionResult(BaseModel):
         default=0.0, ge=0.0, le=1.0,
         description="Confidence in the spatial analysis"
     )
+    space_constrained: bool = Field(
+        default=False,
+        description="True if the environment appears confined (walls, obstacles, or "
+        "furniture close to the drone's likely lateral path). When True, the drone "
+        "will use rotation instead of lateral sliding for safer positioning."
+    )
     lateral_correction_cm: int = Field(
-        default=0, ge=-100, le=100,
+        default=0, ge=-50, le=50,
         description="How far left/right the drone should slide to align directly "
         "in front of the target. Positive = target is to the right (slide right). "
-        "Negative = target is to the left (slide left). Range: [-100, +100] cm."
+        "Negative = target is to the left (slide left). Range: [-50, +50] cm."
     )
     vertical_correction_cm: int = Field(
         default=0, ge=-30, le=30,
@@ -154,6 +160,7 @@ class SpatialInstructionResult(BaseModel):
 DEFAULT_SPATIAL_INSTRUCTION = SpatialInstructionResult(
     visual_label="",
     confidence=0.0,
+    space_constrained=False,
     lateral_correction_cm=0,
     vertical_correction_cm=0,
     estimated_distance_cm=200,

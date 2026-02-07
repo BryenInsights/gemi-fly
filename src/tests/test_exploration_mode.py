@@ -119,7 +119,7 @@ class TestExplorationMode:
         )
 
         mock_recon.return_value = [b"f1", b"f2"]
-        mock_analysis.return_value = (True, 2, "the green box", 0, 0, 200)  # Target found in frame 2
+        mock_analysis.return_value = (True, 2, "the green box", 0, 0, 200, False)  # Target found in frame 2
         mock_approach.return_value = True
 
         mode.run("red bottle")
@@ -150,7 +150,7 @@ class TestExplorationMode:
         )
 
         mock_recon.return_value = [b"f1", b"f2"]
-        mock_analysis.return_value = (True, 2, "", 0, 0, 200)
+        mock_analysis.return_value = (True, 2, "", 0, 0, 200, False)
         mock_approach.return_value = False
 
         result = mode.run("red bottle")
@@ -170,7 +170,7 @@ class TestExplorationMode:
         )
 
         mock_recon.return_value = [b"f1", b"f2", b"f3", b"f4"]
-        mock_analysis.return_value = (True, 4, "red bottle", 0, 0, 200)  # Target found in frame 4 (270° rotation)
+        mock_analysis.return_value = (True, 4, "red bottle", 0, 0, 200, False)  # Target found in frame 4 (270° rotation)
         mock_approach.return_value = True
 
         # Simulate rotation failure (returns False via exception in executor)
@@ -364,7 +364,7 @@ class TestAnalysisPhase:
             estimated_distance_cm=150
         )
 
-        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+        found, frame_index, visual_label, lateral, vertical, distance, constrained = mode.analysis_phase(
             [b"f1", b"f2", b"f3", b"f4"], "red bottle"
         )
 
@@ -375,6 +375,7 @@ class TestAnalysisPhase:
         assert lateral == -30
         assert vertical == 20
         assert distance == 150
+        assert constrained is False
         # Pro spatial instruction called with correct frame (frame_index 2 → index 1)
         mock_context['ai_client'].get_spatial_instruction.assert_called_once_with(
             b"f2", "red bottle", "green box", 2
@@ -405,7 +406,7 @@ class TestAnalysisPhase:
             estimated_distance_cm=300
         )
 
-        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+        found, frame_index, visual_label, lateral, vertical, distance, constrained = mode.analysis_phase(
             [b"f1", b"f2", b"f3", b"f4"], "red bottle"
         )
 
@@ -416,6 +417,7 @@ class TestAnalysisPhase:
         assert lateral == 0
         assert vertical == 0
         assert distance == 200
+        assert constrained is False
 
     def test_analysis_phase_low_confidence_rejected(self, mock_context):
         """Analysis phase should reject low confidence detections."""
@@ -434,7 +436,7 @@ class TestAnalysisPhase:
         mock_result.visual_label = "green box"
         mock_context['ai_client'].analyze_frames.return_value = mock_result
 
-        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+        found, frame_index, visual_label, lateral, vertical, distance, constrained = mode.analysis_phase(
             [b"f1", b"f2", b"f3", b"f4"], "red bottle"
         )
 
@@ -445,6 +447,7 @@ class TestAnalysisPhase:
         assert lateral == 0
         assert vertical == 0
         assert distance == 200
+        assert constrained is False
 
     def test_analysis_phase_not_found(self, mock_context):
         """Analysis phase returns not found when target not detected."""
@@ -463,7 +466,7 @@ class TestAnalysisPhase:
         mock_result.visual_label = ""
         mock_context['ai_client'].analyze_frames.return_value = mock_result
 
-        found, frame_index, visual_label, lateral, vertical, distance = mode.analysis_phase(
+        found, frame_index, visual_label, lateral, vertical, distance, constrained = mode.analysis_phase(
             [b"f1", b"f2", b"f3", b"f4"], "red bottle"
         )
 
@@ -473,6 +476,7 @@ class TestAnalysisPhase:
         assert lateral == 0
         assert vertical == 0
         assert distance == 200
+        assert constrained is False
 
 
 class TestHeartbeat:

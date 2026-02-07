@@ -3,6 +3,72 @@
  * WebSocket client for real-time drone control and monitoring
  */
 
+/* ── Boot Animation Sequence ─────────────────────────────── */
+
+function runBootAnimation() {
+    const splash = document.getElementById('splashOverlay');
+    const splashLogo = document.getElementById('splashLogo');
+    const dashboard = document.querySelector('.dashboard');
+    const header = document.querySelector('.header');
+    const brandText = document.querySelector('.brand-text');
+    const timeline = document.querySelector('.phase-timeline-wrapper');
+    const mainContent = document.querySelector('.main-content');
+
+    if (!splash || !dashboard) return;
+
+    // Mark dashboard as pending boot (hides elements via CSS)
+    dashboard.classList.add('boot-pending');
+    brandText.classList.add('boot-hidden');
+
+    // Compute translation from center to header logo position
+    const headerLogo = document.querySelector('.brand-logo');
+    if (headerLogo && splashLogo) {
+        const headerRect = headerLogo.getBoundingClientRect();
+        const splashRect = splashLogo.getBoundingClientRect();
+        // Translate in px, relative to splash logo center
+        const tx = headerRect.left + headerRect.width / 2 - (splashRect.left + splashRect.width / 2);
+        const ty = headerRect.top + headerRect.height / 2 - (splashRect.top + splashRect.height / 2);
+        splashLogo.style.setProperty('--logo-tx', tx + 'px');
+        splashLogo.style.setProperty('--logo-ty', ty + 'px');
+    }
+
+    // Phase 1 (0–1s): Logo appears centered (CSS handles the initial animation)
+
+    // Phase 2 (~1s): Logo animates to header position
+    setTimeout(() => {
+        splashLogo.classList.add('animate-to-header');
+    }, 1000);
+
+    // Phase 3 (~1.7s): Splash fades out, header reveals
+    setTimeout(() => {
+        splash.classList.add('fade-out');
+        dashboard.classList.remove('boot-pending');
+
+        // Reveal header with fadeUp
+        header.classList.add('boot-reveal');
+    }, 1700);
+
+    // Phase 4 (~2.2s): Brand text slides in
+    setTimeout(() => {
+        brandText.classList.remove('boot-hidden');
+        brandText.classList.add('reveal');
+    }, 2200);
+
+    // Phase 5 (~2.5s): Timeline and main content stagger in
+    setTimeout(() => {
+        timeline.classList.add('boot-reveal');
+    }, 2500);
+
+    setTimeout(() => {
+        mainContent.classList.add('boot-reveal');
+    }, 2600);
+
+    // Phase 6 (~3.5s): Remove splash overlay from DOM
+    setTimeout(() => {
+        splash.classList.add('hidden');
+    }, 3500);
+}
+
 class TelloDashboard {
     constructor() {
         this.ws = null;
@@ -449,6 +515,18 @@ class TelloDashboard {
             this.missionStopped = true;
         }
 
+        // Re-enable controls when READY
+        if (data.state === 'READY') {
+            this.missionStopped = false;
+            this.btnStart.disabled = false;
+            this.targetInput.disabled = false;
+            this.modeSelect.disabled = false;
+        } else if (data.state === 'EXECUTING' || data.state === 'TAKEOFF' || data.state === 'LANDING') {
+            this.btnStart.disabled = true;
+            this.targetInput.disabled = true;
+            this.modeSelect.disabled = true;
+        }
+
         // State badge
         this.telStatus.textContent = data.state;
         this.telStatus.className = 'value status-badge';
@@ -458,6 +536,8 @@ class TelloDashboard {
             this.telStatus.classList.add('emergency');
         } else if (data.state === 'COMPLETE') {
             this.telStatus.classList.add('complete');
+        } else if (data.state === 'READY') {
+            this.telStatus.classList.add('ready');
         }
 
         // Phase info
@@ -690,6 +770,30 @@ class TelloDashboard {
         if (action === 'start') {
             this.missionStopped = false;
             this._resetAiActivity();
+
+            // Reset phase timeline
+            this.phases.forEach(p => {
+                p.status = 'pending';
+                p.startTime = null;
+                p.endTime = null;
+            });
+            this.currentPhaseIndex = -1;
+            this.updateTimeline();
+
+            // Clear perception overlay
+            this.perception = null;
+
+            // Clear mission log
+            while (this.missionLog.firstChild) {
+                this.missionLog.removeChild(this.missionLog.firstChild);
+            }
+            const logCount = document.getElementById('logCount');
+            if (logCount) logCount.textContent = '0 entries';
+
+            // Hide report button
+            const btnReport = document.getElementById('btnReport');
+            if (btnReport) btnReport.style.display = 'none';
+            this.reportData = null;
         }
 
         const message = {
@@ -768,9 +872,7 @@ class TelloDashboard {
                 this.aiStatCalls.textContent = this.aiActivity.totalCalls;
 
                 const avg = this.aiActivity.totalAiTimeMs / this.aiActivity.latencies.length;
-                this.aiStatAvg.textContent = avg < 1000
-                    ? Math.round(avg)
-                    : (avg / 1000).toFixed(1) + 'k';
+                this.aiStatAvg.textContent = (avg / 1000).toFixed(1);
 
                 const totalSec = this.aiActivity.totalAiTimeMs / 1000;
                 this.aiStatTotal.textContent = totalSec < 60
@@ -825,5 +927,6 @@ class TelloDashboard {
 
 // Initialize dashboard when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
+    runBootAnimation();
     window.dashboard = new TelloDashboard();
 });

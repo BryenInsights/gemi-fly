@@ -163,6 +163,19 @@ class DashboardBroadcaster:
             "data": data,
         })
 
+    async def send_ai_activity(self, status: str, operation: str, model: str,
+                               description: str, latency_ms: float = 0,
+                               call_index: int = 0):
+        """Send AI activity event (started/completed/error) to the dashboard."""
+        await self.manager.broadcast_json("ai_activity", {
+            "status": status,
+            "operation": operation,
+            "model": model,
+            "description": description,
+            "latency_ms": round(latency_ms, 1),
+            "call_index": call_index,
+        })
+
     async def send_report_data(self, data: dict):
         """Send report data to the dashboard."""
         await self.manager.broadcast_json("report_data", data)
@@ -209,6 +222,17 @@ class DashboardBroadcaster:
         if self._loop:
             asyncio.run_coroutine_threadsafe(
                 self.send_ai_result(result_type, summary, data), self._loop
+            )
+
+    def send_ai_activity_sync(self, status: str, operation: str, model: str,
+                              description: str, latency_ms: float = 0,
+                              call_index: int = 0):
+        """Thread-safe sync wrapper for send_ai_activity."""
+        if self._loop:
+            asyncio.run_coroutine_threadsafe(
+                self.send_ai_activity(
+                    status, operation, model, description, latency_ms, call_index
+                ), self._loop
             )
 
     def send_report_data_sync(self, data: dict):

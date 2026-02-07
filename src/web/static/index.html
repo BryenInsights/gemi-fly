@@ -3,50 +3,104 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Tello Gemini Inspector</title>
+    <title>Gemi-fly</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
     <div class="dashboard">
         <!-- Header -->
         <header class="header">
-            <h1>Tello Gemini Inspector</h1>
-            <div class="connection-status" id="connectionStatus">
-                <span class="status-dot disconnected"></span>
-                <span>Disconnected</span>
+            <div class="header-brand">
+                <div class="brand-mark">
+                    <img src="/static/logo.png" alt="Gemi-fly" class="brand-logo">
+                </div>
+                <div class="brand-text">
+                    <h1>Gemi-fly</h1>
+                    <span class="brand-subtitle">Autonomous Drone Inspection System</span>
+                </div>
+            </div>
+            <div class="header-right">
+                <div class="drone-model">
+                    <img src="/static/drone-tello.png" alt="DJI Tello Ryze" class="drone-model-img">
+                    <span class="drone-model-name">DJI Tello Ryze</span>
+                </div>
+                <div class="connection-status" id="connectionStatus">
+                    <span class="status-dot disconnected"></span>
+                    <span>Disconnected</span>
+                </div>
             </div>
         </header>
 
         <!-- Phase Timeline -->
-        <div class="phase-timeline" id="phaseTimeline">
-            <div class="phase-node" data-phase="recon">
-                <span class="phase-icon">&#x1F50D;</span>
-                <span class="phase-label">Recon</span>
-                <span class="phase-duration"></span>
-            </div>
-            <div class="phase-connector"></div>
-            <div class="phase-node" data-phase="analysis">
-                <span class="phase-icon">&#x1F9E0;</span>
-                <span class="phase-label">Analysis</span>
-                <span class="phase-duration"></span>
-            </div>
-            <div class="phase-connector"></div>
-            <div class="phase-node" data-phase="acquire">
-                <span class="phase-icon">&#x1F3AF;</span>
-                <span class="phase-label">Acquire</span>
-                <span class="phase-duration"></span>
-            </div>
-            <div class="phase-connector"></div>
-            <div class="phase-node" data-phase="approach">
-                <span class="phase-icon">&#x2708;&#xFE0F;</span>
-                <span class="phase-label">Approach</span>
-                <span class="phase-duration"></span>
-            </div>
-            <div class="phase-connector"></div>
-            <div class="phase-node" data-phase="inspection">
-                <span class="phase-icon">&#x1F4CB;</span>
-                <span class="phase-label">Inspection</span>
-                <span class="phase-duration"></span>
+        <div class="phase-timeline-wrapper">
+            <div class="phase-timeline" id="phaseTimeline">
+                <div class="phase-node" data-phase="recon">
+                    <div class="phase-step-indicator">
+                        <span class="phase-step-number">1</span>
+                        <span class="phase-check-icon">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </div>
+                    <div class="phase-text">
+                        <span class="phase-label">Recon</span>
+                        <span class="phase-duration"></span>
+                    </div>
+                </div>
+                <div class="phase-connector"><div class="phase-connector-fill"></div></div>
+                <div class="phase-node" data-phase="analysis">
+                    <div class="phase-step-indicator">
+                        <span class="phase-step-number">2</span>
+                        <span class="phase-check-icon">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </div>
+                    <div class="phase-text">
+                        <span class="phase-label">Analysis</span>
+                        <span class="phase-duration"></span>
+                    </div>
+                </div>
+                <div class="phase-connector"><div class="phase-connector-fill"></div></div>
+                <div class="phase-node" data-phase="acquire">
+                    <div class="phase-step-indicator">
+                        <span class="phase-step-number">3</span>
+                        <span class="phase-check-icon">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </div>
+                    <div class="phase-text">
+                        <span class="phase-label">Acquire</span>
+                        <span class="phase-duration"></span>
+                    </div>
+                </div>
+                <div class="phase-connector"><div class="phase-connector-fill"></div></div>
+                <div class="phase-node" data-phase="approach">
+                    <div class="phase-step-indicator">
+                        <span class="phase-step-number">4</span>
+                        <span class="phase-check-icon">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </div>
+                    <div class="phase-text">
+                        <span class="phase-label">Approach</span>
+                        <span class="phase-duration"></span>
+                    </div>
+                </div>
+                <div class="phase-connector"><div class="phase-connector-fill"></div></div>
+                <div class="phase-node" data-phase="inspection">
+                    <div class="phase-step-indicator">
+                        <span class="phase-step-number">5</span>
+                        <span class="phase-check-icon">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </div>
+                    <div class="phase-text">
+                        <span class="phase-label">Inspection</span>
+                        <span class="phase-duration"></span>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -57,124 +111,187 @@
                 <div class="video-container">
                     <canvas id="videoCanvas" width="960" height="720"></canvas>
                     <div class="video-overlay" id="videoOverlay">
-                        <span>Waiting for video stream...</span>
+                        <div class="video-placeholder">
+                            <svg width="48" height="48" viewBox="0 0 48 48" fill="none" opacity="0.3">
+                                <rect x="4" y="10" width="28" height="20" rx="3" stroke="currentColor" stroke-width="2"/>
+                                <path d="M32 16L42 11V31L32 26V16Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+                            </svg>
+                            <span>Waiting for video stream</span>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Control Buttons -->
-                <div class="controls">
-                    <button class="btn btn-primary" id="btnStart" disabled>
-                        <span class="btn-icon">&#9658;</span> Start
-                    </button>
-                    <button class="btn btn-secondary" id="btnPause" disabled>
-                        <span class="btn-icon">&#10074;&#10074;</span> Pause
-                    </button>
-                    <button class="btn btn-warning" id="btnLand" disabled>
-                        <span class="btn-icon">&#9660;</span> Land
-                    </button>
-                    <button class="btn btn-danger" id="btnEmergency">
-                        <span class="btn-icon">&#9888;</span> E-Stop
-                    </button>
-                    <button class="btn btn-accent" id="btnReport" style="display:none">
-                        <span class="btn-icon">&#128196;</span> Generate Report
-                    </button>
-                </div>
+                <!-- Controls Row -->
+                <div class="controls-row">
+                    <div class="controls">
+                        <button class="btn btn-primary" id="btnStart" disabled>
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3 2L12 7L3 12V2Z" fill="currentColor"/></svg>
+                            Start
+                        </button>
+                        <button class="btn btn-secondary" id="btnPause" disabled>
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="3" y="2" width="3" height="10" rx="0.5" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="0.5" fill="currentColor"/></svg>
+                            Pause
+                        </button>
+                        <button class="btn btn-warning" id="btnLand" disabled>
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 2V10M4 7L7 10L10 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><line x1="3" y1="12" x2="11" y2="12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            Land
+                        </button>
+                        <button class="btn btn-danger" id="btnEmergency">
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="2" y="2" width="10" height="10" rx="1.5" fill="currentColor"/></svg>
+                            E-Stop
+                        </button>
+                        <button class="btn btn-accent" id="btnReport" style="display:none">
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3 1.5H8.5L11 4V12.5H3V1.5Z" stroke="currentColor" stroke-width="1.2"/><path d="M8.5 1.5V4H11" stroke="currentColor" stroke-width="1.2"/><line x1="5" y1="7" x2="9" y2="7" stroke="currentColor" stroke-width="1.2"/><line x1="5" y1="9.5" x2="9" y2="9.5" stroke="currentColor" stroke-width="1.2"/></svg>
+                            Generate Report
+                        </button>
+                    </div>
 
-                <!-- Target Input -->
-                <div class="target-input">
-                    <label for="targetInput">Target:</label>
-                    <input type="text" id="targetInput" value="red bottle" placeholder="What should the drone find?">
-                    <select id="modeSelect">
-                        <option value="exploration">Exploration</option>
-                        <option value="inspection">Inspection</option>
-                    </select>
+                    <!-- Target Input -->
+                    <div class="target-input">
+                        <label for="targetInput">Target</label>
+                        <input type="text" id="targetInput" value="red bottle" placeholder="What should the drone find?">
+                        <select id="modeSelect">
+                            <option value="exploration">Exploration</option>
+                            <option value="inspection">Inspection</option>
+                        </select>
+                    </div>
                 </div>
             </section>
 
-            <!-- Right Column: Info Panels -->
+            <!-- Right Column: Info Panels (two-column layout) -->
             <aside class="info-panels">
-                <!-- Perception Panel -->
-                <div class="panel perception-panel">
-                    <h2>AI Perception</h2>
-                    <div class="perception-content">
-                        <div class="perception-row">
-                            <span class="label">Target:</span>
-                            <span class="value" id="percTarget">-</span>
-                        </div>
-                        <div class="perception-row">
-                            <span class="label">Visible:</span>
-                            <span class="value" id="percVisible">
-                                <span class="indicator indicator-off"></span>
-                            </span>
-                        </div>
-                        <div class="perception-row">
-                            <span class="label">Confidence:</span>
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="percConfidence" style="width: 0%"></div>
-                            </div>
-                            <span class="value" id="percConfidenceText">0%</span>
-                        </div>
-                        <div class="perception-row">
-                            <span class="label">Distance:</span>
-                            <div class="progress-bar">
-                                <div class="progress-fill progress-size" id="percSize" style="width: 0%"></div>
-                            </div>
-                            <span class="value" id="percSizeText">-</span>
-                        </div>
-                        <div class="perception-row">
-                            <span class="label">Obstacle:</span>
-                            <span class="value" id="percObstacle">
-                                <span class="indicator indicator-off"></span>
-                            </span>
-                        </div>
-
-                        <!-- Position Indicator -->
-                        <div class="position-indicator">
-                            <h3>Target Position</h3>
-                            <div class="position-grid">
-                                <div class="position-dot" id="positionDot"></div>
-                                <div class="position-crosshair"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Telemetry Panel -->
-                <div class="panel telemetry-panel">
-                    <h2>Telemetry</h2>
-                    <div class="telemetry-content">
-                        <div class="telemetry-row">
-                            <span class="label">Battery:</span>
-                            <div class="progress-bar battery-bar">
-                                <div class="progress-fill" id="telBattery" style="width: 0%"></div>
-                            </div>
-                            <span class="value" id="telBatteryText">--%</span>
-                        </div>
-                        <div class="telemetry-row">
-                            <span class="label">Altitude:</span>
-                            <span class="value" id="telAltitude">-- cm</span>
-                        </div>
-                        <div class="telemetry-row">
-                            <span class="label">Temperature:</span>
-                            <span class="value" id="telTemp">--&deg;C</span>
-                        </div>
-                        <div class="telemetry-row">
-                            <span class="label">Status:</span>
+                <!-- Left sub-column: Telemetry + Perception stacked -->
+                <div class="info-panels-left">
+                    <!-- Telemetry Panel -->
+                    <div class="panel telemetry-panel">
+                        <div class="panel-header">
+                            <h2>Telemetry</h2>
                             <span class="value status-badge" id="telStatus">IDLE</span>
                         </div>
-                        <div class="telemetry-row">
-                            <span class="label">Phase:</span>
-                            <span class="value" id="telPhase">- (0/0)</span>
+                        <div class="telemetry-content">
+                            <div class="telemetry-hero-grid">
+                                <div class="telemetry-hero-item">
+                                    <span class="telemetry-hero-value" id="telBatteryText">--%</span>
+                                    <span class="telemetry-hero-label">Battery</span>
+                                    <div class="progress-bar battery-bar">
+                                        <div class="progress-fill" id="telBattery" style="width: 0%"></div>
+                                    </div>
+                                </div>
+                                <div class="telemetry-hero-item">
+                                    <span class="telemetry-hero-value" id="telAltitude">--</span>
+                                    <span class="telemetry-hero-label">Altitude (cm)</span>
+                                </div>
+                                <div class="telemetry-hero-item">
+                                    <span class="telemetry-hero-value" id="telTemp">--</span>
+                                    <span class="telemetry-hero-label">Temp (&deg;C)</span>
+                                </div>
+                            </div>
+                            <div class="telemetry-row telemetry-phase-row">
+                                <span class="label">Phase</span>
+                                <span class="value" id="telPhase">- (0/0)</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Perception Panel -->
+                    <div class="panel perception-panel">
+                        <div class="panel-header">
+                            <h2>AI Perception</h2>
+                            <span class="perc-model-tag">Gemini 3 Flash</span>
+                        </div>
+                        <div class="perception-content">
+                            <div class="perception-row">
+                                <span class="label">Target</span>
+                                <span class="value" id="percTarget">-</span>
+                            </div>
+                            <div class="perception-row">
+                                <span class="label">Visible</span>
+                                <span class="value" id="percVisible">
+                                    <span class="indicator indicator-off"></span>
+                                </span>
+                            </div>
+                            <div class="perception-row">
+                                <span class="label">Confidence</span>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" id="percConfidence" style="width: 0%"></div>
+                                </div>
+                                <span class="value value-mono" id="percConfidenceText">0%</span>
+                            </div>
+                            <div class="perception-row">
+                                <span class="label">Distance</span>
+                                <div class="progress-bar">
+                                    <div class="progress-fill progress-size" id="percSize" style="width: 0%"></div>
+                                </div>
+                                <span class="value value-mono" id="percSizeText">-</span>
+                            </div>
+                            <div class="perception-row">
+                                <span class="label">Obstacle</span>
+                                <span class="value" id="percObstacle">
+                                    <span class="indicator indicator-off"></span>
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- AI Activity Panel -->
+                    <div class="panel ai-activity-panel" id="aiActivityPanel">
+                        <div class="panel-header">
+                            <h2>Gemini AI</h2>
+                            <span class="ai-activity-call-count" id="aiCallCount">0 calls</span>
+                        </div>
+                        <div class="ai-activity-content">
+                            <div class="ai-model-badges">
+                                <div class="ai-model-badge ai-model-flash" id="aiBadgeFlash">
+                                    <span class="ai-model-dot"></span>
+                                    <span class="ai-model-name">Flash</span>
+                                </div>
+                                <div class="ai-model-badge ai-model-pro" id="aiBadgePro">
+                                    <span class="ai-model-dot"></span>
+                                    <span class="ai-model-name">Pro</span>
+                                </div>
+                            </div>
+                            <div class="ai-operation-row">
+                                <span class="ai-operation-icon" id="aiOpIcon">
+                                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 2"/></svg>
+                                </span>
+                                <div class="ai-operation-text">
+                                    <span class="ai-operation-name" id="aiOpName">Idle</span>
+                                    <span class="ai-operation-desc" id="aiOpDesc">Waiting for mission</span>
+                                </div>
+                                <span class="ai-elapsed" id="aiElapsed"></span>
+                            </div>
+                            <div class="ai-latency-row" id="aiLatencyRow">
+                                <span class="label">Latency</span>
+                                <span class="value value-mono" id="aiLatency">--</span>
+                            </div>
+                            <div class="ai-stats-grid">
+                                <div class="ai-stat-item">
+                                    <span class="ai-stat-value" id="aiStatCalls">0</span>
+                                    <span class="ai-stat-label">Calls</span>
+                                </div>
+                                <div class="ai-stat-item">
+                                    <span class="ai-stat-value" id="aiStatAvg">--</span>
+                                    <span class="ai-stat-label">Avg ms</span>
+                                </div>
+                                <div class="ai-stat-item">
+                                    <span class="ai-stat-value" id="aiStatTotal">0s</span>
+                                    <span class="ai-stat-label">AI time</span>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Mission Log -->
+                <!-- Right sub-column: Mission Log full height -->
                 <div class="panel log-panel">
-                    <h2>Mission Log</h2>
+                    <div class="panel-header">
+                        <h2>Mission Log</h2>
+                        <span class="log-count" id="logCount">0 entries</span>
+                    </div>
                     <div class="log-content" id="missionLog">
                         <div class="log-entry log-info">
                             <span class="log-time">--:--:--</span>
+                            <span class="log-level-tag">INFO</span>
                             <span class="log-message">Dashboard ready. Connect drone to begin.</span>
                         </div>
                     </div>

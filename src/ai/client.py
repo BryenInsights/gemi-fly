@@ -32,6 +32,7 @@ class GeminiClient:
         # Flight ID for debug frame saving (defaults to timestamp if not provided)
         self._flight_id = flight_id or datetime.now().strftime("%Y%m%d_%H%M%S")
         self._frame_counter = 0
+        self._call_counter = 0
         self._broadcaster = None
 
         # H1/E1: Add timeout to prevent indefinite hangs
@@ -64,6 +65,22 @@ class GeminiClient:
                 )
             except Exception as e:
                 log.debug(f"Failed to broadcast AI result: {e}")
+
+    def _broadcast_activity(self, status: str, operation: str, model: str,
+                            description: str, latency_ms: float = 0) -> None:
+        """Broadcast an AI activity event to the dashboard."""
+        if self._broadcaster is not None:
+            try:
+                self._broadcaster.send_ai_activity_sync(
+                    status=status,
+                    operation=operation,
+                    model=model,
+                    description=description,
+                    latency_ms=latency_ms,
+                    call_index=self._call_counter,
+                )
+            except Exception as e:
+                log.debug(f"Failed to broadcast AI activity: {e}")
 
     def _save_debug_frame(self, frame_data: bytes, phase: str) -> None:
         """
@@ -135,6 +152,12 @@ The drone is approaching this target — your size estimate controls step distan
 - confidence: detection confidence (0.0-1.0)
 - obstacle_ahead: true ONLY if a wall/large object blocks path within ~50cm"""
 
+        self._call_counter += 1
+        call_model = "Flash"
+        self._broadcast_activity("started", "perception", call_model,
+                                 "Analyzing scene for target...")
+        start_time = time.time()
+
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -144,6 +167,7 @@ The drone is approaching this target — your size estimate controls step distan
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
+                    start_time = time.time()
 
                 # Non-streaming: structured output is more reliable without streaming
                 response = self.client.models.generate_content(
@@ -155,6 +179,7 @@ The drone is approaching this target — your size estimate controls step distan
                     )
                 )
                 full_text = response.text or ""
+                latency_ms = (time.time() - start_time) * 1000
 
                 # E2: Log raw response for debugging
                 log.debug(f"Raw Gemini perception response: {full_text[:500] if full_text else '(empty)'}")
@@ -169,6 +194,8 @@ The drone is approaching this target — your size estimate controls step distan
                     log.warning("Gemini returned empty response for perception")
                     if attempt < self.max_retries:
                         continue
+                    self._broadcast_activity("error", "perception", call_model,
+                                             "Empty response", latency_ms)
                     return None
 
                 perception = TargetPerception.model_validate_json(full_text)
@@ -182,12 +209,16 @@ The drone is approaching this target — your size estimate controls step distan
                     f"Perception: {vis} — {perception.confidence:.0%} confidence",
                     perception,
                 )
+                self._broadcast_activity("completed", "perception", call_model,
+                                         f"Perception: {vis}", latency_ms)
                 return perception
 
             # M1: Catch specific exceptions for better error handling
             except genai_errors.ClientError as e:
                 # Includes rate limits (429) and other client errors - don't retry
                 log.warning(f"Gemini client error: {e}")
+                self._broadcast_activity("error", "perception", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return None
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 # Retryable errors
@@ -196,12 +227,18 @@ The drone is approaching this target — your size estimate controls step distan
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Gemini API failed after {self.max_retries + 1} attempts")
+                self._broadcast_activity("error", "perception", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return None
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini: {e}")
+                self._broadcast_activity("error", "perception", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return None
             except Exception as e:
                 log.warning(f"Perception failed: {e}")
+                self._broadcast_activity("error", "perception", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return None
 
         return None
@@ -254,6 +291,12 @@ Guidelines:
 
         parts.append(prompt)
 
+        self._call_counter += 1
+        call_model = "Flash"
+        self._broadcast_activity("started", "frame_analysis", call_model,
+                                 "Analyzing recon frames...")
+        start_time = time.time()
+
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -264,6 +307,7 @@ Guidelines:
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] Retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
+                    start_time = time.time()
 
                 # Non-streaming: drone is landed, no time pressure
                 response = self.client.models.generate_content(
@@ -275,6 +319,7 @@ Guidelines:
                     )
                 )
                 full_text = response.text or ""
+                latency_ms = (time.time() - start_time) * 1000
 
                 # Log diagnostics if empty
                 if not full_text.strip() and response.candidates:
@@ -293,6 +338,8 @@ Guidelines:
                     log.warning(f"Gemini returned empty response for {len(valid_frames)} frames")
                     if attempt < self.max_retries:
                         continue
+                    self._broadcast_activity("error", "frame_analysis", call_model,
+                                             "Empty response", latency_ms)
                     return DEFAULT_FRAME_ANALYSIS
 
                 result = FrameAnalysisResult.model_validate_json(full_text)
@@ -305,12 +352,16 @@ Guidelines:
                     f"Frame Analysis: {fa_detail} — {result.confidence:.0%} confidence",
                     result,
                 )
+                self._broadcast_activity("completed", "frame_analysis", call_model,
+                                         f"Analysis: {fa_detail}", latency_ms)
                 return result
 
             # M1: Catch specific exceptions for better error handling
             except genai_errors.ClientError as e:
                 # Includes rate limits (429) and other client errors - don't retry
                 log.warning(f"Gemini client error during frame analysis: {e}")
+                self._broadcast_activity("error", "frame_analysis", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_FRAME_ANALYSIS
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 # Retryable errors
@@ -318,12 +369,18 @@ Guidelines:
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Frame analysis failed after {self.max_retries + 1} attempts")
+                self._broadcast_activity("error", "frame_analysis", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_FRAME_ANALYSIS
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini frame analysis: {e}")
+                self._broadcast_activity("error", "frame_analysis", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_FRAME_ANALYSIS
             except Exception as e:
                 log.warning(f"Frame analysis failed: {e}")
+                self._broadcast_activity("error", "frame_analysis", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_FRAME_ANALYSIS
 
         return DEFAULT_FRAME_ANALYSIS
@@ -364,6 +421,12 @@ Your label must:
 
 Output ONLY valid JSON matching the schema."""
 
+        self._call_counter += 1
+        call_model = "Pro"
+        self._broadcast_activity("started", "refine_label", call_model,
+                                 "Refining target label...")
+        start_time = time.time()
+
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -373,6 +436,7 @@ Output ONLY valid JSON matching the schema."""
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] refine_visual_label retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
+                    start_time = time.time()
 
                 log.info(f"Calling {pro_model_id} for visual label refinement...")
                 response = self.client.models.generate_content(
@@ -384,6 +448,7 @@ Output ONLY valid JSON matching the schema."""
                     )
                 )
                 full_text = response.text or ""
+                latency_ms = (time.time() - start_time) * 1000
 
                 log.debug(f"Raw Gemini Pro refine_label response: {full_text[:500] if full_text else '(empty)'}")
 
@@ -391,6 +456,8 @@ Output ONLY valid JSON matching the schema."""
                     log.warning("Gemini Pro returned empty response for label refinement")
                     if attempt < self.max_retries:
                         continue
+                    self._broadcast_activity("error", "refine_label", call_model,
+                                             "Empty response", latency_ms)
                     return DEFAULT_REFINED_LABEL
 
                 result = RefinedLabelResult.model_validate_json(full_text)
@@ -400,10 +467,14 @@ Output ONLY valid JSON matching the schema."""
                     f"Label Refined: '{result.visual_label}' — {result.confidence:.0%} confidence",
                     result,
                 )
+                self._broadcast_activity("completed", "refine_label", call_model,
+                                         f"Label: '{result.visual_label}'", latency_ms)
                 return result
 
             except genai_errors.ClientError as e:
                 log.warning(f"Gemini client error during label refinement: {e}")
+                self._broadcast_activity("error", "refine_label", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_REFINED_LABEL
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 _last_error = e
@@ -411,12 +482,18 @@ Output ONLY valid JSON matching the schema."""
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Label refinement failed after {self.max_retries + 1} attempts")
+                self._broadcast_activity("error", "refine_label", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_REFINED_LABEL
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini label refinement: {e}")
+                self._broadcast_activity("error", "refine_label", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_REFINED_LABEL
             except Exception as e:
                 log.warning(f"Label refinement failed: {e}")
+                self._broadcast_activity("error", "refine_label", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_REFINED_LABEL
 
         return DEFAULT_REFINED_LABEL
@@ -473,6 +550,12 @@ Analyze the frame and provide:
 
 Output ONLY valid JSON matching the schema."""
 
+        self._call_counter += 1
+        call_model = "Pro"
+        self._broadcast_activity("started", "spatial_instruction", call_model,
+                                 "Computing spatial positioning...")
+        start_time = time.time()
+
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -482,6 +565,7 @@ Output ONLY valid JSON matching the schema."""
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] get_spatial_instruction retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
+                    start_time = time.time()
 
                 log.info(f"Calling {pro_model_id} for spatial instruction...")
                 response = self.client.models.generate_content(
@@ -493,6 +577,7 @@ Output ONLY valid JSON matching the schema."""
                     )
                 )
                 full_text = response.text or ""
+                latency_ms = (time.time() - start_time) * 1000
 
                 log.debug(f"Raw Gemini Pro spatial_instruction response: {full_text[:500] if full_text else '(empty)'}")
 
@@ -500,6 +585,8 @@ Output ONLY valid JSON matching the schema."""
                     log.warning("Gemini Pro returned empty response for spatial instruction")
                     if attempt < self.max_retries:
                         continue
+                    self._broadcast_activity("error", "spatial_instruction", call_model,
+                                             "Empty response", latency_ms)
                     return DEFAULT_SPATIAL_INSTRUCTION
 
                 result = SpatialInstructionResult.model_validate_json(full_text)
@@ -515,10 +602,15 @@ Output ONLY valid JSON matching the schema."""
                     f"~{result.estimated_distance_cm}cm away",
                     result,
                 )
+                self._broadcast_activity("completed", "spatial_instruction", call_model,
+                                         f"Spatial: ~{result.estimated_distance_cm}cm away",
+                                         latency_ms)
                 return result
 
             except genai_errors.ClientError as e:
                 log.warning(f"Gemini client error during spatial instruction: {e}")
+                self._broadcast_activity("error", "spatial_instruction", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_SPATIAL_INSTRUCTION
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 _last_error = e
@@ -526,12 +618,18 @@ Output ONLY valid JSON matching the schema."""
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Spatial instruction failed after {self.max_retries + 1} attempts")
+                self._broadcast_activity("error", "spatial_instruction", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_SPATIAL_INSTRUCTION
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini spatial instruction: {e}")
+                self._broadcast_activity("error", "spatial_instruction", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_SPATIAL_INSTRUCTION
             except Exception as e:
                 log.warning(f"Spatial instruction failed: {e}")
+                self._broadcast_activity("error", "spatial_instruction", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_SPATIAL_INSTRUCTION
 
         return DEFAULT_SPATIAL_INSTRUCTION
@@ -572,6 +670,12 @@ Describe the target in detail:
 Be specific and factual. Report only what is clearly visible on the target itself.
 Output ONLY valid JSON matching the schema."""
 
+        self._call_counter += 1
+        call_model = "Pro"
+        self._broadcast_activity("started", "inspection", call_model,
+                                 "Inspecting target close-up...")
+        start_time = time.time()
+
         _last_error = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -581,6 +685,7 @@ Output ONLY valid JSON matching the schema."""
                     timestamp = datetime.now().strftime("%H:%M:%S")
                     log.info(f"[{timestamp}] inspect_target retry {attempt}/{self.max_retries} after {backoff}s backoff...")
                     time.sleep(backoff)
+                    start_time = time.time()
 
                 # Non-streaming: drone is landed, no time pressure
                 log.info(f"Calling {pro_model_id} for target inspection...")
@@ -593,6 +698,7 @@ Output ONLY valid JSON matching the schema."""
                     )
                 )
                 full_text = response.text or ""
+                latency_ms = (time.time() - start_time) * 1000
 
                 # Log diagnostics if empty
                 if not full_text.strip() and response.candidates:
@@ -607,6 +713,8 @@ Output ONLY valid JSON matching the schema."""
                     log.warning("Gemini Pro returned empty response for inspection")
                     if attempt < self.max_retries:
                         continue
+                    self._broadcast_activity("error", "inspection", call_model,
+                                             "Empty response", latency_ms)
                     return DEFAULT_INSPECTION
 
                 result = InspectionResult.model_validate_json(full_text)
@@ -618,10 +726,15 @@ Output ONLY valid JSON matching the schema."""
                     f"Inspection: {len(result.findings)} findings — {result.confidence:.0%} confidence",
                     result,
                 )
+                self._broadcast_activity("completed", "inspection", call_model,
+                                         f"Inspection: {len(result.findings)} findings",
+                                         latency_ms)
                 return result
 
             except genai_errors.ClientError as e:
                 log.warning(f"Gemini client error during inspection: {e}")
+                self._broadcast_activity("error", "inspection", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_INSPECTION
             except (genai_errors.ServerError, httpx.TimeoutException, httpx.ReadTimeout) as e:
                 _last_error = e
@@ -629,12 +742,18 @@ Output ONLY valid JSON matching the schema."""
                 if attempt < self.max_retries:
                     continue
                 log.error(f"Inspection failed after {self.max_retries + 1} attempts")
+                self._broadcast_activity("error", "inspection", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_INSPECTION
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON from Gemini inspection: {e}")
+                self._broadcast_activity("error", "inspection", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_INSPECTION
             except Exception as e:
                 log.warning(f"Inspection failed: {e}")
+                self._broadcast_activity("error", "inspection", call_model,
+                                         str(e), (time.time() - start_time) * 1000)
                 return DEFAULT_INSPECTION
 
         return DEFAULT_INSPECTION

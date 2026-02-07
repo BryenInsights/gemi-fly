@@ -14,6 +14,17 @@ class TelloDashboard {
 
         this.lastPerceptionTime = null;
         this.reportData = null;
+        this.missionStopped = false;
+
+        // AI Activity tracking
+        this.aiActivity = {
+            totalCalls: 0,
+            latencies: [],
+            totalAiTimeMs: 0,
+            currentOp: null,
+            timerInterval: null,
+            timerStart: null,
+        };
 
         this.phases = [
             { name: 'Recon', key: 'recon', status: 'pending', startTime: null, endTime: null },
@@ -66,6 +77,20 @@ class TelloDashboard {
 
         // Log
         this.missionLog = document.getElementById('missionLog');
+
+        // AI Activity
+        this.aiActivityPanel = document.getElementById('aiActivityPanel');
+        this.aiCallCount = document.getElementById('aiCallCount');
+        this.aiBadgeFlash = document.getElementById('aiBadgeFlash');
+        this.aiBadgePro = document.getElementById('aiBadgePro');
+        this.aiOpIcon = document.getElementById('aiOpIcon');
+        this.aiOpName = document.getElementById('aiOpName');
+        this.aiOpDesc = document.getElementById('aiOpDesc');
+        this.aiElapsed = document.getElementById('aiElapsed');
+        this.aiLatency = document.getElementById('aiLatency');
+        this.aiStatCalls = document.getElementById('aiStatCalls');
+        this.aiStatAvg = document.getElementById('aiStatAvg');
+        this.aiStatTotal = document.getElementById('aiStatTotal');
     }
 
     initEventListeners() {
@@ -77,7 +102,9 @@ class TelloDashboard {
 
     connect() {
         const wsUrl = `ws://${window.location.host}/ws`;
-        this.log('Connecting to ' + wsUrl + '...', 'INFO');
+        if (!this.missionStopped) {
+            this.log('Connecting to ' + wsUrl + '...', 'INFO');
+        }
 
         try {
             this.ws = new WebSocket(wsUrl);
@@ -87,7 +114,9 @@ class TelloDashboard {
             this.ws.onerror = (e) => this.onError(e);
             this.ws.onmessage = (e) => this.onMessage(e);
         } catch (error) {
-            this.log('WebSocket error: ' + error.message, 'ERROR');
+            if (!this.missionStopped) {
+                this.log('WebSocket error: ' + error.message, 'ERROR');
+            }
             setTimeout(() => this.connect(), 3000);
         }
     }
@@ -96,21 +125,27 @@ class TelloDashboard {
         this.isConnected = true;
         this.updateConnectionStatus(true);
         this.enableControls(true);
-        this.log('Connected to dashboard server', 'INFO');
+        if (!this.missionStopped) {
+            this.log('Connected to dashboard server', 'INFO');
+        }
     }
 
     onDisconnect() {
         this.isConnected = false;
         this.updateConnectionStatus(false);
         this.enableControls(false);
-        this.log('Disconnected from server', 'WARNING');
+        if (!this.missionStopped) {
+            this.log('Disconnected from server', 'WARNING');
+        }
 
         // Attempt reconnect after 3 seconds
         setTimeout(() => this.connect(), 3000);
     }
 
     onError(error) {
-        this.log('WebSocket error', 'ERROR');
+        if (!this.missionStopped) {
+            this.log('WebSocket error', 'ERROR');
+        }
     }
 
     onMessage(event) {
@@ -131,10 +166,17 @@ class TelloDashboard {
                     this.updateStatus(message.data);
                     break;
                 case 'log':
-                    this.log(message.data.message, message.data.level);
+                    if (!this.missionStopped) {
+                        this.log(message.data.message, message.data.level);
+                    }
                     break;
                 case 'ai_result':
-                    this.addAiResult(message.data);
+                    if (!this.missionStopped) {
+                        this.addAiResult(message.data);
+                    }
+                    break;
+                case 'ai_activity':
+                    this.updateAiActivity(message.data);
                     break;
                 case 'report_data':
                     this.reportData = message.data;
@@ -336,21 +378,19 @@ class TelloDashboard {
             obstacleIndicator.className = 'indicator indicator-off';
         }
 
-        // Position dot
-        const gridWidth = this.positionDot.parentElement.offsetWidth;
-        const gridHeight = this.positionDot.parentElement.offsetHeight;
-
-        if (data.target_visible) {
-            this.positionDot.classList.remove('not-visible');
-            // Map offset [-1, 1] to position [0%, 100%]
-            const dotX = 50 + (data.horizontal_offset * 45);
-            const dotY = 50 - (data.vertical_offset * 45);
-            this.positionDot.style.left = dotX + '%';
-            this.positionDot.style.top = dotY + '%';
-        } else {
-            this.positionDot.classList.add('not-visible');
-            this.positionDot.style.left = '50%';
-            this.positionDot.style.top = '50%';
+        // Position dot (element may not exist if target position grid is removed)
+        if (this.positionDot && this.positionDot.parentElement) {
+            if (data.target_visible) {
+                this.positionDot.classList.remove('not-visible');
+                const dotX = 50 + (data.horizontal_offset * 45);
+                const dotY = 50 - (data.vertical_offset * 45);
+                this.positionDot.style.left = dotX + '%';
+                this.positionDot.style.top = dotY + '%';
+            } else {
+                this.positionDot.classList.add('not-visible');
+                this.positionDot.style.left = '50%';
+                this.positionDot.style.top = '50%';
+            }
         }
     }
 
@@ -369,10 +409,10 @@ class TelloDashboard {
         }
 
         // Altitude
-        this.telAltitude.textContent = (data.altitude || 0) + ' cm';
+        this.telAltitude.textContent = (data.altitude || 0);
 
         // Temperature
-        this.telTemp.textContent = (data.temperature || 0) + '\u00B0C';
+        this.telTemp.textContent = (data.temperature || 0);
     }
 
     updateStatus(data) {
@@ -402,6 +442,11 @@ class TelloDashboard {
             this.phases[this.currentPhaseIndex].status = 'complete';
             this.currentPhaseIndex = -1;
             this.updateTimeline();
+        }
+
+        // Stop logging when mission ends
+        if (data.state === 'COMPLETE' || data.state === 'EMERGENCY' || data.state === 'ERROR') {
+            this.missionStopped = true;
         }
 
         // State badge
@@ -438,17 +483,29 @@ class TelloDashboard {
         timeSpan.className = 'log-time';
         timeSpan.textContent = time;
 
+        const levelTag = document.createElement('span');
+        levelTag.className = 'log-level-tag';
+        levelTag.textContent = level.replace('_', ' ');
+
         const messageSpan = document.createElement('span');
         messageSpan.className = 'log-message';
         messageSpan.textContent = message;
 
         entry.appendChild(timeSpan);
+        entry.appendChild(levelTag);
         entry.appendChild(messageSpan);
 
         this.missionLog.appendChild(entry);
 
         // Auto-scroll to bottom
-        this.missionLog.scrollTop = this.missionLog.scrollHeight;
+        entry.scrollIntoView({ behavior: 'smooth', block: 'end' });
+
+        // Update log count
+        const logCount = document.getElementById('logCount');
+        if (logCount) {
+            const count = this.missionLog.children.length;
+            logCount.textContent = count + (count === 1 ? ' entry' : ' entries');
+        }
 
         // Limit log entries
         while (this.missionLog.children.length > 100) {
@@ -517,7 +574,7 @@ class TelloDashboard {
 
         const header = document.createElement('div');
         header.className = 'card-header';
-        header.innerHTML = `<span class="card-icon">${icon}</span><span class="card-summary">${data.summary}</span><span class="card-time">${time}</span>`;
+        header.innerHTML = `<span class="card-icon">${icon}</span><span class="card-summary">${data.summary}</span><span class="card-time">${time}</span><svg class="card-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 5.5L7 8.5L10 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
         const body = document.createElement('div');
         body.className = 'card-body';
@@ -527,10 +584,15 @@ class TelloDashboard {
 
         card.appendChild(header);
         card.appendChild(body);
-        card.addEventListener('click', () => card.classList.toggle('expanded'));
+        card.addEventListener('click', () => {
+            card.classList.toggle('expanded');
+            if (card.classList.contains('expanded')) {
+                setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+            }
+        });
 
         this.missionLog.appendChild(card);
-        this.missionLog.scrollTop = this.missionLog.scrollHeight;
+        card.scrollIntoView({ behavior: 'smooth', block: 'end' });
 
         while (this.missionLog.children.length > 100) {
             this.missionLog.removeChild(this.missionLog.firstChild);
@@ -555,45 +617,46 @@ class TelloDashboard {
         const findings = (insp.findings || []).map(f => `<li>${f}</li>`).join('');
 
         const reportHtml = `
-        <div id="reportContent" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1a1f26; padding: 2rem; max-width: 800px; margin: 0 auto;">
-            <div style="text-align: center; margin-bottom: 2rem;">
-                <h1 style="font-size: 1.75rem; margin-bottom: 0.25rem; background: linear-gradient(90deg, #1d9bf0, #7856ff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;">Tello Gemini Inspector</h1>
-                <h2 style="font-size: 1.25rem; font-weight: 400; color: #555;">Inspection Report</h2>
+        <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+        <div id="reportContent" style="font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; color: #1a1816; padding: 2.5rem; max-width: 800px; margin: 0 auto;">
+            <div style="text-align: center; margin-bottom: 2.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid #e2ddd7;">
+                <h1 style="font-family: 'Instrument Serif', Georgia, serif; font-size: 2rem; margin-bottom: 0.25rem; color: #1a1816; font-weight: 400;">Tello Gemini Inspector</h1>
+                <h2 style="font-size: 0.75rem; font-weight: 600; color: #9e9690; text-transform: uppercase; letter-spacing: 0.08em;">Inspection Report</h2>
             </div>
 
-            <div style="display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;">
+            <div style="display: flex; gap: 1.25rem; margin-bottom: 2rem; flex-wrap: wrap;">
                 <div style="flex: 1; min-width: 250px; text-align: center;">
-                    <p style="font-weight: 600; margin-bottom: 0.5rem;">Acquisition Frame</p>
-                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; border-radius: 8px; border: 1px solid #ddd;">
+                    <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Acquisition Frame</p>
+                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
                 <div style="flex: 1; min-width: 250px; text-align: center;">
-                    <p style="font-weight: 600; margin-bottom: 0.5rem;">Inspection Frame</p>
-                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; border-radius: 8px; border: 1px solid #ddd;">
+                    <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Inspection Frame</p>
+                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
             </div>
 
-            <div style="background: #f8f9fa; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
-                <h3 style="margin-bottom: 0.75rem; color: #1d9bf0;">Inspection Findings</h3>
-                <p style="margin-bottom: 0.5rem;">${insp.description || 'No description available'}</p>
-                <ul style="padding-left: 1.25rem; margin-bottom: 0.5rem;">${findings || '<li>No findings</li>'}</ul>
-                <p style="color: #666; font-size: 0.875rem;">Confidence: ${insp.confidence ? (insp.confidence * 100).toFixed(0) + '%' : 'N/A'}</p>
+            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
+                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin-bottom: 0.75rem; color: #2563eb; font-size: 1.125rem;">Inspection Findings</h3>
+                <p style="margin-bottom: 0.5rem; line-height: 1.6;">${insp.description || 'No description available'}</p>
+                <ul style="padding-left: 1.25rem; margin-bottom: 0.5rem; line-height: 1.8;">${findings || '<li>No findings</li>'}</ul>
+                <p style="color: #9e9690; font-size: 0.8125rem; font-family: 'JetBrains Mono', monospace;">Confidence: ${insp.confidence ? (insp.confidence * 100).toFixed(0) + '%' : 'N/A'}</p>
             </div>
 
-            <div style="background: #f8f9fa; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem;">
-                <h3 style="margin-bottom: 0.75rem; color: #7856ff;">Mission Metadata</h3>
+            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
+                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin-bottom: 0.75rem; color: #7c3aed; font-size: 1.125rem;">Mission Metadata</h3>
                 <table style="width: 100%; font-size: 0.875rem; border-collapse: collapse;">
-                    <tr><td style="padding: 0.375rem 0; color: #666;">Target</td><td style="padding: 0.375rem 0; font-weight: 500;">${meta.target || 'N/A'}</td></tr>
-                    <tr><td style="padding: 0.375rem 0; color: #666;">Duration</td><td style="padding: 0.375rem 0; font-weight: 500;">${duration}</td></tr>
-                    <tr><td style="padding: 0.375rem 0; color: #666;">Phases</td><td style="padding: 0.375rem 0; font-weight: 500;">${phases || 'N/A'}</td></tr>
-                    <tr><td style="padding: 0.375rem 0; color: #666;">Battery</td><td style="padding: 0.375rem 0; font-weight: 500;">${meta.battery_start ?? '?'}% \u2192 ${meta.battery_end ?? '?'}%</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560; width: 100px;">Target</td><td style="padding: 0.5rem 0; font-weight: 600;">${meta.target || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Duration</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace;">${duration}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Phases</td><td style="padding: 0.5rem 0; font-weight: 600;">${phases || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Battery</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace;">${meta.battery_start ?? '?'}% \u2192 ${meta.battery_end ?? '?'}%</td></tr>
                 </table>
             </div>
 
-            <div style="text-align: center; margin-top: 1rem;">
-                <button id="exportPdfBtn" style="padding: 0.75rem 2rem; background: linear-gradient(90deg, #1d9bf0, #7856ff); color: white; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer;">Export PDF</button>
+            <div style="text-align: center; margin-top: 1.5rem;">
+                <button id="exportPdfBtn" style="padding: 0.75rem 2rem; background: #2563eb; color: white; border: none; border-radius: 6px; font-family: 'DM Sans', sans-serif; font-size: 0.875rem; font-weight: 600; cursor: pointer; letter-spacing: 0.01em;">Export PDF</button>
             </div>
 
-            <p style="text-align: center; color: #999; font-size: 0.75rem; margin-top: 2rem;">Generated by Tello Gemini Inspector \u2014 Powered by Gemini 3</p>
+            <p style="text-align: center; color: #9e9690; font-size: 0.6875rem; margin-top: 2rem; letter-spacing: 0.03em;">Generated by Tello Gemini Inspector \u2014 Powered by Gemini 3</p>
         </div>`;
 
         const win = window.open('', '_blank');
@@ -624,6 +687,11 @@ class TelloDashboard {
             return;
         }
 
+        if (action === 'start') {
+            this.missionStopped = false;
+            this._resetAiActivity();
+        }
+
         const message = {
             type: 'command',
             action: action,
@@ -633,6 +701,125 @@ class TelloDashboard {
 
         this.ws.send(JSON.stringify(message));
         this.log(`Command sent: ${action}`, 'COMMAND');
+    }
+
+    // ── AI Activity Panel ───────────────────────────────────
+
+    _operationLabels = {
+        perception: 'Perception',
+        frame_analysis: 'Frame Analysis',
+        spatial_instruction: 'Spatial Planning',
+        refine_label: 'Label Refinement',
+        inspection: 'Inspection',
+    };
+
+    updateAiActivity(data) {
+        const { status, operation, model, description, latency_ms, call_index } = data;
+
+        if (status === 'started') {
+            this.aiActivity.currentOp = operation;
+
+            // Panel state
+            this.aiActivityPanel.classList.remove('just-completed', 'error');
+            this.aiActivityPanel.classList.add('thinking');
+
+            // Model badges
+            this.aiBadgeFlash.classList.toggle('active', model === 'Flash');
+            this.aiBadgePro.classList.toggle('active', model === 'Pro');
+
+            // Operation display
+            this.aiOpName.textContent = this._operationLabels[operation] || operation;
+            this.aiOpDesc.textContent = description;
+
+            // Start live elapsed timer
+            this._startActivityTimer();
+
+        } else if (status === 'completed' || status === 'error') {
+            this._stopActivityTimer();
+            this.aiActivity.currentOp = null;
+
+            // Panel state flash
+            this.aiActivityPanel.classList.remove('thinking');
+            const flashClass = status === 'completed' ? 'just-completed' : 'error';
+            this.aiActivityPanel.classList.add(flashClass);
+            setTimeout(() => this.aiActivityPanel.classList.remove(flashClass), 1200);
+
+            // Deactivate model badges
+            this.aiBadgeFlash.classList.remove('active');
+            this.aiBadgePro.classList.remove('active');
+
+            // Operation display
+            this.aiOpName.textContent = this._operationLabels[operation] || operation;
+            this.aiOpDesc.textContent = description;
+
+            // Latency display
+            if (latency_ms > 0) {
+                this.aiLatency.textContent = latency_ms < 1000
+                    ? Math.round(latency_ms) + ' ms'
+                    : (latency_ms / 1000).toFixed(1) + ' s';
+            }
+
+            // Update cumulative stats
+            if (status === 'completed' && latency_ms > 0) {
+                this.aiActivity.totalCalls++;
+                this.aiActivity.latencies.push(latency_ms);
+                this.aiActivity.totalAiTimeMs += latency_ms;
+
+                this.aiStatCalls.textContent = this.aiActivity.totalCalls;
+
+                const avg = this.aiActivity.totalAiTimeMs / this.aiActivity.latencies.length;
+                this.aiStatAvg.textContent = avg < 1000
+                    ? Math.round(avg)
+                    : (avg / 1000).toFixed(1) + 'k';
+
+                const totalSec = this.aiActivity.totalAiTimeMs / 1000;
+                this.aiStatTotal.textContent = totalSec < 60
+                    ? totalSec.toFixed(1) + 's'
+                    : (totalSec / 60).toFixed(1) + 'm';
+            }
+
+            // Call count in header
+            this.aiCallCount.textContent = this.aiActivity.totalCalls +
+                (this.aiActivity.totalCalls === 1 ? ' call' : ' calls');
+        }
+    }
+
+    _startActivityTimer() {
+        this._stopActivityTimer();
+        this.aiActivity.timerStart = Date.now();
+        this.aiElapsed.textContent = '0.0s';
+        this.aiActivity.timerInterval = setInterval(() => {
+            const elapsed = (Date.now() - this.aiActivity.timerStart) / 1000;
+            this.aiElapsed.textContent = elapsed.toFixed(1) + 's';
+        }, 100);
+    }
+
+    _stopActivityTimer() {
+        if (this.aiActivity.timerInterval) {
+            clearInterval(this.aiActivity.timerInterval);
+            this.aiActivity.timerInterval = null;
+        }
+        this.aiElapsed.textContent = '';
+    }
+
+    _resetAiActivity() {
+        this._stopActivityTimer();
+        this.aiActivity.totalCalls = 0;
+        this.aiActivity.latencies = [];
+        this.aiActivity.totalAiTimeMs = 0;
+        this.aiActivity.currentOp = null;
+
+        this.aiActivityPanel.classList.remove('thinking', 'just-completed', 'error');
+        this.aiBadgeFlash.classList.remove('active');
+        this.aiBadgePro.classList.remove('active');
+        this.aiOpName.textContent = 'Idle';
+        this.aiOpDesc.textContent = 'Waiting for mission';
+        this.aiElapsed.textContent = '';
+        this.aiLatency.textContent = '--';
+        this.aiCallCount.textContent = '0 calls';
+        this.aiStatCalls.textContent = '0';
+        this.aiStatAvg.textContent = '--';
+        this.aiStatTotal.textContent = '0s';
     }
 }
 

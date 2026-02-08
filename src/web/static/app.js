@@ -766,11 +766,11 @@ class TelloDashboard {
             <div style="display: flex; gap: 1.25rem; margin-bottom: 0.75rem; flex-wrap: wrap; page-break-inside: avoid; break-inside: avoid;">
                 <div style="flex: 1; min-width: 250px; text-align: center;">
                     <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Acquisition Frame</p>
-                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; max-height: 160px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
+                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
                 <div style="flex: 1; min-width: 250px; text-align: center;">
                     <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Inspection Frame</p>
-                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; max-height: 160px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
+                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
             </div>
 

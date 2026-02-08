@@ -1,4 +1,6 @@
-# Tello Gemini Inspector
+# Gemi-fly
+
+> This repo uses Git LFS for demo recordings. If demos are missing after cloning, install [Git LFS](https://git-lfs.com) and run `git lfs pull`.
 
 An AI-driven autonomous drone inspection system powered by **Google Gemini 3**. The drone explores environments, locates targets, and generates visual inspection reports — all controlled by multimodal AI reasoning over live video.
 
@@ -62,35 +64,47 @@ graph TB
 ### Prerequisites
 
 - Python 3.11+
-- DJI Tello drone (connected via Wi-Fi)
-- Google Gemini API key
+- For live flights only: DJI Tello drone (Wi-Fi) + Google Gemini API key
 
 ### Setup
 
 ```bash
-# Clone and enter the project
 git clone <repo-url>
 cd gemini-fly
 
-# Create virtual environment
+# Pull demo recordings (requires Git LFS: https://git-lfs.com)
+git lfs pull
+
 python -m venv venv
 source venv/bin/activate
-
-# Install dependencies
 pip install -r requirements.txt
 
-# Set your Gemini API key
+# Only needed for live flights
 echo "GEMINI_API_KEY=your-key-here" > .env
 ```
 
-### Run
+### Demo Mode (no drone needed)
+
+Run a pre-recorded mission through the full dashboard — no hardware or API key required.
 
 ```bash
-# AI-driven mission (headless)
-python -m src.ai_main exploration "red bottle"
+python -m src.demo_main
+```
 
-# With web dashboard (http://localhost:8000)
-python -m src.web_main exploration "red bottle"
+Open http://localhost:8000, pick a demo (box on a table or bicycle cassette), and click **Start**. Use **Skip Phase** to jump ahead. Click **Generate Report** at the end to export a PDF inspection report.
+
+### Live Flight
+
+```bash
+python -m src.web_main
+```
+
+Open http://localhost:8000, type your focus object (e.g. "red bottle") in the dashboard, and click **Start**. The drone takes off and autonomously searches for the target.
+
+Add `--record-demo` to save the flight as a replayable demo:
+
+```bash
+python -m src.web_main --record-demo
 ```
 
 ## Project Structure
@@ -99,6 +113,7 @@ python -m src.web_main exploration "red bottle"
 src/
 ├── ai_main.py              # Entry point: AI-driven missions
 ├── web_main.py             # Entry point: Web dashboard
+├── demo_main.py            # Entry point: Demo playback (no drone)
 ├── config.py               # Centralized configuration
 ├── state_machine.py        # Mission lifecycle (IDLE → COMPLETE)
 ├── drone_controller.py     # Hardware abstraction layer
@@ -118,8 +133,11 @@ src/
 │   └── approach_controller.py  # Proportional approach control
 ├── web/
 │   ├── server.py           # FastAPI + WebSocket server
-│   └── broadcaster.py      # Real-time telemetry broadcasting
+│   ├── broadcaster.py      # Real-time telemetry broadcasting
+│   ├── demo_recorder.py    # Records flights for demo playback
+│   └── static/             # Dashboard frontend (HTML/JS/CSS)
 └── tests/                  # Pytest suite (mocked drone + API)
+demo_recordings/            # Pre-recorded demo missions (Git LFS)
 ```
 
 ## Tech Stack

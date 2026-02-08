@@ -36,6 +36,7 @@ from src.web.server import (
     connection_manager
 )
 from src.web.broadcaster import DashboardBroadcaster
+from src.web.demo_recorder import DemoRecorder
 
 log = get_logger("gemini-fly-web")
 
@@ -229,11 +230,16 @@ def main():
     # Parse optional CLI arguments (defaults used if omitted)
     default_mode = "exploration"
     default_target = "red bottle"
+    record_demo = False
 
-    if len(sys.argv) > 1:
-        default_mode = sys.argv[1]
-    if len(sys.argv) > 2:
-        default_target = " ".join(sys.argv[2:])
+    # Extract --record-demo flag before positional args
+    argv = [a for a in sys.argv[1:] if a != "--record-demo"]
+    record_demo = "--record-demo" in sys.argv
+
+    if len(argv) > 0:
+        default_mode = argv[0]
+    if len(argv) > 1:
+        default_target = " ".join(argv[1:])
 
     log.info(f"Starting web dashboard (defaults: mode='{default_mode}', target='{default_target}')")
 
@@ -309,6 +315,13 @@ def main():
         broadcaster = server.broadcaster
         _broadcaster = broadcaster
 
+        # Set up demo recording if requested
+        recorder = None
+        if record_demo and broadcaster:
+            recorder = DemoRecorder()
+            server.connection_manager.recorder = recorder
+            log.info("Demo recording enabled")
+
         # Wire broadcaster to AI client for structured result streaming
         if broadcaster:
             ai_client.set_broadcaster(broadcaster)
@@ -337,6 +350,10 @@ def main():
                     mode_name = _start_params.get("mode_name", default_mode)
 
                 log.info(f"Mission starting: mode='{mode_name}', target='{target}'")
+
+                # Start demo recording for this mission
+                if recorder:
+                    recorder.start(target, mode_name)
 
                 # Resolve mode
                 try:
@@ -410,6 +427,10 @@ def main():
                 telemetry_stop.set()
                 if telemetry_thread and telemetry_thread.is_alive():
                     telemetry_thread.join(timeout=5)
+
+                # Stop demo recording for this mission
+                if recorder:
+                    recorder.stop()
 
                 # Return to READY for the next mission
                 final_status = "success" if mission_success and mission_success[0] else "completed"

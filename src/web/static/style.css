@@ -630,6 +630,22 @@ body {
     box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
 }
 
+.btn-skip {
+    background-color: var(--accent-violet-soft);
+    color: var(--accent-violet);
+    border-color: rgba(124, 58, 237, 0.2);
+}
+.btn-skip:hover:not(:disabled) {
+    background-color: rgba(124, 58, 237, 0.14);
+    border-color: rgba(124, 58, 237, 0.35);
+    transform: translateY(-1px);
+    box-shadow: 0 2px 8px rgba(124, 58, 237, 0.2);
+}
+.btn-skip:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
 /* ── Target Input ────────────────────────────────────────── */
 
 .target-input {
@@ -670,22 +686,6 @@ body {
     box-shadow: 0 0 0 3px var(--accent-primary-soft);
 }
 
-.target-input select {
-    padding: 6px 10px;
-    background-color: var(--bg-inset);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    font-family: 'DM Sans', sans-serif;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    cursor: pointer;
-}
-
-.target-input select:focus {
-    outline: none;
-    border-color: var(--accent-primary);
-}
 
 /* ── Info Panels ─────────────────────────────────────────── */
 
@@ -1540,4 +1540,35 @@ body {
     .telemetry-hero-value {
         font-size: 1.25rem;
     }
+}
+
+/* ── Demo Badge ─────────────────────────────────────────── */
+
+.demo-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    background: var(--accent-violet);
+    color: var(--text-inverse);
+    font-size: 0.625rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    border-radius: 4px;
+    margin-left: 12px;
+    flex-shrink: 0;
+}
+
+.demo-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-inverse);
+    animation: demoPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes demoPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
 }

@@ -26,6 +26,10 @@ broadcaster: Optional[DashboardBroadcaster] = None
 frame_adapter = None  # Set externally when drone connects
 command_callback: Optional[Callable] = None  # Callback for handling commands
 
+# Demo mode state
+demo_mode: bool = False
+demo_player = None  # Optional DemoPlayer instance
+
 
 def get_broadcaster() -> Optional[DashboardBroadcaster]:
     """Get the global broadcaster instance."""
@@ -44,6 +48,14 @@ def set_command_callback(callback: Callable):
     global command_callback
     command_callback = callback
     log.info("Command callback set for web dashboard")
+
+
+def set_demo_mode(player):
+    """Enable demo mode with the given DemoPlayer."""
+    global demo_mode, demo_player
+    demo_mode = True
+    demo_player = player
+    log.info("Demo mode enabled")
 
 
 async def frame_streaming_task():
@@ -99,19 +111,22 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_event_loop()
     broadcaster.set_event_loop(loop)
 
-    # Start frame streaming task
-    frame_task = asyncio.create_task(frame_streaming_task())
+    # Start frame streaming task only in live mode (demo mode gets frames from recording)
+    frame_task = None
+    if not demo_mode:
+        frame_task = asyncio.create_task(frame_streaming_task())
 
     log.info("Web dashboard server started")
 
     yield
 
     # Cleanup
-    frame_task.cancel()
-    try:
-        await frame_task
-    except asyncio.CancelledError:
-        pass
+    if frame_task:
+        frame_task.cancel()
+        try:
+            await frame_task
+        except asyncio.CancelledError:
+            pass
 
     log.info("Web dashboard server stopped")
 
@@ -154,7 +169,23 @@ async def health():
     return {
         "status": "healthy",
         "connections": len(connection_manager.active_connections) if connection_manager else 0,
-        "streaming": frame_adapter is not None
+        "streaming": frame_adapter is not None,
+        "demo_mode": demo_mode,
+    }
+
+
+@app.get("/api/demo-info")
+async def demo_info():
+    """Return demo mode status and recording metadata."""
+    if not demo_mode or not demo_player:
+        return {"demo_mode": False}
+
+    meta = demo_player.metadata
+    return {
+        "demo_mode": True,
+        "target": meta.get("target", ""),
+        "mode": meta.get("mode", ""),
+        "duration_sec": meta.get("duration_sec", 0),
     }
 
 
@@ -201,6 +232,11 @@ async def handle_command(action: str, message: dict):
         action: Command action (start, pause, emergency_land)
         message: Full message dict with parameters
     """
+    # In demo mode, delegate to demo command handler
+    if demo_mode:
+        await handle_demo_command(action, message)
+        return
+
     if command_callback:
         try:
             # Call the registered command handler
@@ -218,6 +254,29 @@ async def handle_command(action: str, message: dict):
         log.warning(f"No command callback registered for: {action}")
         if broadcaster:
             await broadcaster.send_log(f"Command not handled: {action}", "WARNING")
+
+
+async def handle_demo_command(action: str, message: dict):
+    """Handle commands in demo mode by controlling the DemoPlayer."""
+    if not demo_player or not broadcaster:
+        return
+
+    if action == "start":
+        if demo_player.is_playing:
+            log.warning("Demo playback already in progress")
+            return
+        asyncio.create_task(demo_player.play())
+
+    elif action == "skip_phase":
+        if demo_player.is_playing:
+            demo_player.skip_to_next_phase()
+            await broadcaster.send_log("Skipping to next phase...", "INFO")
+
+    elif action in ("land", "emergency_land"):
+        demo_player.stop()
+        await broadcaster.send_status("COMPLETE", "complete", 1, 1,
+                                      demo_player.metadata.get("target", ""))
+        await broadcaster.send_log("Demo playback stopped", "INFO")
 
 
 def create_app_with_drone(frame_adapter_instance=None, command_handler=None):

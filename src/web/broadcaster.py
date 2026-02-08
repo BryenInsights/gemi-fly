@@ -40,6 +40,8 @@ class ConnectionManager:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
         self._lock = asyncio.Lock()
+        self._last_status_json: Optional[str] = None
+        self.recorder = None  # Optional DemoRecorder for recording broadcasts
 
     async def connect(self, websocket: WebSocket):
         """Accept and register a new WebSocket connection."""
@@ -47,6 +49,12 @@ class ConnectionManager:
         async with self._lock:
             self.active_connections.append(websocket)
         log.info(f"WebSocket connected. Total: {len(self.active_connections)}")
+        # Replay last status so late-connecting clients get current state/target
+        if self._last_status_json:
+            try:
+                await websocket.send_text(self._last_status_json)
+            except Exception as e:
+                log.debug(f"Failed to replay status to new client: {e}")
 
     async def disconnect(self, websocket: WebSocket):
         """Remove a WebSocket connection."""
@@ -81,7 +89,12 @@ class ConnectionManager:
 
     async def broadcast_json(self, msg_type: str, data: Any):
         """Convenience method to broadcast a typed message."""
-        await self.broadcast(WebSocketMessage(type=msg_type, data=data))
+        if self.recorder:
+            self.recorder.record(msg_type, data)
+        message = WebSocketMessage(type=msg_type, data=data)
+        if msg_type == "status":
+            self._last_status_json = message.to_json()
+        await self.broadcast(message)
 
 
 class DashboardBroadcaster:

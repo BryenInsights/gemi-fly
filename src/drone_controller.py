@@ -36,7 +36,7 @@ class DroneController:
         """
         print("=== DJI Tello Flight Controller + Video ===\n")
 
-        self.tello = Tello()
+        self.tello = Tello(retry_count=1)  # No retries — prevents double-execution of non-idempotent commands
 
         for attempt in range(max_attempts):
             try:

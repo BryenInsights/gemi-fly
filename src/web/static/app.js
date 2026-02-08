@@ -42,7 +42,6 @@ function runBootAnimation() {
     // Phase 3 (~1.7s): Splash fades out, header reveals
     setTimeout(() => {
         splash.classList.add('fade-out');
-        dashboard.classList.remove('boot-pending');
 
         // Reveal header with fadeUp
         header.classList.add('boot-reveal');
@@ -66,6 +65,7 @@ function runBootAnimation() {
     // Phase 6 (~3.5s): Remove splash overlay from DOM
     setTimeout(() => {
         splash.classList.add('hidden');
+        dashboard.classList.remove('boot-pending');
     }, 3500);
 }
 
@@ -103,6 +103,7 @@ class TelloDashboard {
 
         this.initElements();
         this.initEventListeners();
+        this.checkDemoMode();
         this.connect();
     }
 
@@ -120,8 +121,9 @@ class TelloDashboard {
         this.btnPause = document.getElementById('btnPause');
         this.btnLand = document.getElementById('btnLand');
         this.btnEmergency = document.getElementById('btnEmergency');
+        this.btnSkipPhase = document.getElementById('btnSkipPhase');
+        this.skipPhaseLabel = document.getElementById('skipPhaseLabel');
         this.targetInput = document.getElementById('targetInput');
-        this.modeSelect = document.getElementById('modeSelect');
 
         // Perception
         this.percTarget = document.getElementById('percTarget');
@@ -164,6 +166,7 @@ class TelloDashboard {
         this.btnPause.addEventListener('click', () => this.sendCommand('pause'));
         this.btnLand.addEventListener('click', () => this.sendCommand('land'));
         this.btnEmergency.addEventListener('click', () => this.sendCommand('emergency_land'));
+        this.btnSkipPhase.addEventListener('click', () => this.sendCommand('skip_phase'));
     }
 
     connect() {
@@ -520,11 +523,9 @@ class TelloDashboard {
             this.missionStopped = false;
             this.btnStart.disabled = false;
             this.targetInput.disabled = false;
-            this.modeSelect.disabled = false;
         } else if (data.state === 'EXECUTING' || data.state === 'TAKEOFF' || data.state === 'LANDING') {
             this.btnStart.disabled = true;
             this.targetInput.disabled = true;
-            this.modeSelect.disabled = true;
         }
 
         // State badge
@@ -547,9 +548,28 @@ class TelloDashboard {
             this.telPhase.textContent = '-';
         }
 
-        // Update target display
+        // Update target display and pre-fill input when READY
         if (data.target) {
             this.percTarget.textContent = data.target;
+            if (data.state === 'READY' && !this.targetInput.disabled) {
+                this.targetInput.value = data.target;
+            }
+        }
+
+        // Skip button state (demo mode only)
+        if (this.isDemo && this.btnSkipPhase) {
+            const isPlaying = data.state === 'EXECUTING' || data.state === 'TAKEOFF';
+            this.btnSkipPhase.disabled = !isPlaying;
+            // Update label based on current phase
+            if (this.skipPhaseLabel) {
+                if (data.phase === 'approach') {
+                    this.skipPhaseLabel.textContent = 'Next Step';
+                } else if (data.phase === 'inspection') {
+                    this.skipPhaseLabel.textContent = 'Skip Wait';
+                } else {
+                    this.skipPhaseLabel.textContent = 'Skip Phase';
+                }
+            }
         }
     }
 
@@ -683,11 +703,11 @@ class TelloDashboard {
         const btn = document.getElementById('btnReport');
         if (btn && this.reportData) {
             btn.style.display = '';
-            btn.addEventListener('click', () => this.generateReport(), { once: true });
+            btn.addEventListener('click', () => this.generateReport());
         }
     }
 
-    generateReport() {
+    async generateReport() {
         if (!this.reportData) return;
         const d = this.reportData;
         const meta = d.metadata || {};
@@ -696,69 +716,102 @@ class TelloDashboard {
         const phases = (meta.phases_completed || []).join(' \u2192 ');
         const findings = (insp.findings || []).map(f => `<li>${f}</li>`).join('');
 
+        // Open window SYNCHRONOUSLY in click handler context — before any await.
+        // Browsers block window.open after an await (popup blocker).
+        const win = window.open('', '_blank');
+        if (!win) return;
+
+        // Now safe to await — window is already open
+        let logoDataUrl = '';
+        try {
+            const resp = await fetch('/static/logo.png');
+            const blob = await resp.blob();
+            logoDataUrl = await new Promise(resolve => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result);
+                reader.readAsDataURL(blob);
+            });
+        } catch { /* logo is optional */ }
+
+        const logoImg = logoDataUrl
+            ? `<img src="${logoDataUrl}" style="height: 40px; width: auto; margin-right: 0.75rem;">`
+            : '';
+
         const reportHtml = `
-        <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-        <div id="reportContent" style="font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; color: #1a1816; padding: 2.5rem; max-width: 800px; margin: 0 auto;">
-            <div style="text-align: center; margin-bottom: 2.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid #e2ddd7;">
-                <h1 style="font-family: 'Instrument Serif', Georgia, serif; font-size: 2rem; margin-bottom: 0.25rem; color: #1a1816; font-weight: 400;">Tello Gemini Inspector</h1>
-                <h2 style="font-size: 0.75rem; font-weight: 600; color: #9e9690; text-transform: uppercase; letter-spacing: 0.08em;">Inspection Report</h2>
+        <div id="reportContent" style="font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; color: #1a1816; padding: 1.5rem 2rem 1rem; max-width: 800px; margin: 0 auto;">
+            <div style="text-align: center; margin-bottom: 0.5rem; padding-bottom: 0.5rem; border-bottom: 1px solid #e2ddd7;">
+                <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin-bottom: 0.25rem;">
+                    ${logoImg}
+                    <h1 style="font-family: 'Instrument Serif', Georgia, serif; font-size: 2rem; margin: 0; color: #1a1816; font-weight: 400;">Gemini-fly</h1>
+                </div>
+                <h2 style="font-size: 0.75rem; font-weight: 600; color: #9e9690; text-transform: uppercase; letter-spacing: 0.08em; margin: 0;">Autonomous Drone Inspection System</h2>
             </div>
 
-            <div style="display: flex; gap: 1.25rem; margin-bottom: 2rem; flex-wrap: wrap;">
+            <div style="display: flex; gap: 1.25rem; margin-bottom: 0.75rem; flex-wrap: wrap; page-break-inside: avoid; break-inside: avoid;">
                 <div style="flex: 1; min-width: 250px; text-align: center;">
                     <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Acquisition Frame</p>
-                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; border-radius: 10px; border: 1px solid #e2ddd7;">
+                    <img src="data:image/jpeg;base64,${d.acquisition_frame}" style="max-width: 100%; max-height: 160px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
                 <div style="flex: 1; min-width: 250px; text-align: center;">
                     <p style="font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #9e9690; margin-bottom: 0.5rem;">Inspection Frame</p>
-                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; border-radius: 10px; border: 1px solid #e2ddd7;">
+                    <img src="data:image/jpeg;base64,${d.inspection_frame}" style="max-width: 100%; max-height: 160px; object-fit: contain; border-radius: 10px; border: 1px solid #e2ddd7;">
                 </div>
             </div>
 
-            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
-                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin-bottom: 0.75rem; color: #2563eb; font-size: 1.125rem;">Inspection Findings</h3>
+            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 0.75rem; margin-bottom: 0.75rem; page-break-inside: avoid; break-inside: avoid;">
+                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin: 0 0 0.75rem 0; color: #2563eb; font-size: 1.125rem;">Inspection Findings</h3>
                 <p style="margin-bottom: 0.5rem; line-height: 1.6;">${insp.description || 'No description available'}</p>
                 <ul style="padding-left: 1.25rem; margin-bottom: 0.5rem; line-height: 1.8;">${findings || '<li>No findings</li>'}</ul>
-                <p style="color: #9e9690; font-size: 0.8125rem; font-family: 'JetBrains Mono', monospace;">Confidence: ${insp.confidence ? (insp.confidence * 100).toFixed(0) + '%' : 'N/A'}</p>
+                <p style="color: #9e9690; font-size: 0.8125rem; font-family: 'JetBrains Mono', monospace; margin: 0;">Confidence: ${insp.confidence ? (insp.confidence * 100).toFixed(0) + '%' : 'N/A'}</p>
             </div>
 
-            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem;">
-                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin-bottom: 0.75rem; color: #7c3aed; font-size: 1.125rem;">Mission Metadata</h3>
-                <table style="width: 100%; font-size: 0.875rem; border-collapse: collapse;">
-                    <tr><td style="padding: 0.5rem 0; color: #6b6560; width: 100px;">Target</td><td style="padding: 0.5rem 0; font-weight: 600;">${meta.target || 'N/A'}</td></tr>
-                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Duration</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace;">${duration}</td></tr>
-                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Phases</td><td style="padding: 0.5rem 0; font-weight: 600;">${phases || 'N/A'}</td></tr>
-                    <tr><td style="padding: 0.5rem 0; color: #6b6560;">Battery</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace;">${meta.battery_start ?? '?'}% \u2192 ${meta.battery_end ?? '?'}%</td></tr>
+            <div style="background: #f6f4f1; border: 1px solid #e2ddd7; border-radius: 10px; padding: 0.75rem; margin-bottom: 0.75rem; page-break-inside: avoid; break-inside: avoid;">
+                <h3 style="font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; margin: 0 0 0.75rem 0; color: #7c3aed; font-size: 1.125rem;">Mission Metadata</h3>
+                <table style="width: 100%; font-size: 0.875rem; border-collapse: collapse; table-layout: auto;">
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560; white-space: nowrap; padding-right: 0.75rem; vertical-align: top;">Target</td><td style="padding: 0.5rem 0; font-weight: 600; word-break: break-word;">${meta.target || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560; white-space: nowrap; padding-right: 0.75rem; vertical-align: top;">Duration</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace; word-break: break-word;">${duration}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560; white-space: nowrap; padding-right: 0.75rem; vertical-align: top;">Phases</td><td style="padding: 0.5rem 0; font-weight: 600; word-break: break-word;">${phases || 'N/A'}</td></tr>
+                    <tr><td style="padding: 0.5rem 0; color: #6b6560; white-space: nowrap; padding-right: 0.75rem; vertical-align: top;">Battery</td><td style="padding: 0.5rem 0; font-weight: 600; font-family: 'JetBrains Mono', monospace; word-break: break-word;">${meta.battery_start ?? '?'}% \u2192 ${meta.battery_end ?? '?'}%</td></tr>
                 </table>
             </div>
 
-            <div style="text-align: center; margin-top: 1.5rem;">
-                <button id="exportPdfBtn" style="padding: 0.75rem 2rem; background: #2563eb; color: white; border: none; border-radius: 6px; font-family: 'DM Sans', sans-serif; font-size: 0.875rem; font-weight: 600; cursor: pointer; letter-spacing: 0.01em;">Export PDF</button>
-            </div>
-
-            <p style="text-align: center; color: #9e9690; font-size: 0.6875rem; margin-top: 2rem; letter-spacing: 0.03em;">Generated by Tello Gemini Inspector \u2014 Powered by Gemini 3</p>
+            <p style="text-align: center; color: #9e9690; font-size: 0.6875rem; margin-top: 0.75rem; letter-spacing: 0.03em;">Generated by Gemini-fly \u2014 Powered by Gemini 3</p>
         </div>`;
 
-        const win = window.open('', '_blank');
         win.document.write(`<!DOCTYPE html><html><head><title>Inspection Report</title>
-            <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"><\/script>
-            </head><body style="margin:0; background: white;">${reportHtml}</body></html>`);
+            <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+            </head><body style="margin:0; background: white;">
+            ${reportHtml}
+            </body></html>`);
         win.document.close();
+    }
 
-        win.onload = () => {
-            const btn = win.document.getElementById('exportPdfBtn');
-            if (btn) {
-                btn.addEventListener('click', () => {
-                    const el = win.document.getElementById('reportContent');
-                    win.html2pdf().from(el).set({
-                        margin: 10,
-                        filename: 'inspection-report.pdf',
-                        image: { type: 'jpeg', quality: 0.95 },
-                        html2canvas: { scale: 2 },
-                    }).save();
-                });
-            }
-        };
+    checkDemoMode() {
+        fetch('/api/demo-info')
+            .then(res => res.json())
+            .then(info => {
+                if (!info.demo_mode) return;
+                this.showDemoBadge();
+                if (info.target) {
+                    this.targetInput.value = info.target;
+                }
+                this.targetInput.disabled = true;
+                this.isDemo = true;
+                if (this.btnSkipPhase) {
+                    this.btnSkipPhase.style.display = '';
+                }
+            })
+            .catch(() => {});
+    }
+
+    showDemoBadge() {
+        const badge = document.createElement('div');
+        badge.className = 'demo-badge';
+        badge.innerHTML = '<span class="demo-dot"></span>DEMO';
+        const headerBrand = document.querySelector('.header-brand');
+        if (headerBrand) {
+            headerBrand.appendChild(badge);
+        }
     }
 
     sendCommand(action) {
@@ -796,11 +849,15 @@ class TelloDashboard {
             this.reportData = null;
         }
 
+        if (action === 'skip_phase' && this.btnSkipPhase) {
+            this.btnSkipPhase.disabled = true;
+        }
+
         const message = {
             type: 'command',
             action: action,
             target: this.targetInput.value,
-            mode: this.modeSelect.value
+            mode: 'exploration'
         };
 
         this.ws.send(JSON.stringify(message));

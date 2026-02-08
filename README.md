@@ -6,6 +6,16 @@ An AI-driven autonomous drone inspection system powered by **Google Gemini 3**. 
 
 Built for the **Gemini 3 API Hackathon**.
 
+<p align="center">
+  <img src="docs/dashboard-demo.gif" alt="Web Dashboard Demo" width="600"/>
+  <br/><em>AI dashboard — real-time perception overlay, phase progression, and report generation</em>
+</p>
+
+<p align="center">
+  <img src="docs/drone-demo.gif" alt="Drone in Action" width="600"/>
+  <br/><em>The drone autonomously approaching a bicycle cassette target</em>
+</p>
+
 ## Gemini 3 Features Used
 
 | Feature | Model | How It's Used |

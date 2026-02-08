@@ -57,12 +57,12 @@ class TestIntegrationMocked:
         # 3. Perception Responses for iterative approach
         # approach_phase: perception → move → perception → complete
         ai_client.get_perception.side_effect = [
-            TargetPerception(  # approach step 1: moving closer
+            TargetPerception(  # approach step 1: moving closer (below completion_size 0.20)
                 target_visible=True, horizontal_offset=0.05,
-                vertical_offset=0.0, relative_size=0.3,
+                vertical_offset=0.0, relative_size=0.15,
                 confidence=0.9, obstacle_ahead=False
             ),
-            TargetPerception(  # approach step 2: close → complete (size >= 0.35)
+            TargetPerception(  # approach step 2: close → complete (size >= 0.20)
                 target_visible=True, horizontal_offset=0.02,
                 vertical_offset=0.0, relative_size=0.55,
                 confidence=0.9, obstacle_ahead=False

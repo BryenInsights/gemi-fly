@@ -743,7 +743,7 @@ class TestApproachPhaseVerticalCorrection:
                 target_visible=True,
                 horizontal_offset=0.0,
                 vertical_offset=-0.5,
-                relative_size=0.2,
+                relative_size=0.10,  # below completion_size (0.20)
                 confidence=0.8,
                 obstacle_ahead=False
             ),
@@ -794,14 +794,14 @@ class TestApproachPhaseLateralStrafe:
         mock_context['frame_adapter'].resize_for_perception.return_value = np.zeros((480, 640, 3), dtype=np.uint8)
 
         # Step 1: target visible with significant horizontal offset in medium zone
-        # size=0.20 >= strafe_zone_threshold(0.15), offset=0.5 -> raw=25cm -> fires
+        # size=0.16 >= strafe_zone_threshold(0.15), offset=0.5 -> raw=25cm -> fires
         # Step 2: completion
         mock_context['ai_client'].get_perception.side_effect = [
             TargetPerception(
                 target_visible=True,
                 horizontal_offset=0.5,
                 vertical_offset=0.0,
-                relative_size=0.20,
+                relative_size=0.16,  # >= strafe_zone_threshold (0.15), below completion (0.20)
                 confidence=0.8,
                 obstacle_ahead=False
             ),

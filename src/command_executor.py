@@ -131,11 +131,11 @@ class CommandExecutor:
         finally:
             self._lock.release()
 
-    def _validate(self, command: str, **params) -> tuple[bool, str]:
-        """Validate command before execution."""
+    def _validate(self, command: str, **params) -> tuple[bool, str, int | None]:
+        """Validate command before execution. Returns (safe, reason, clamped_distance)."""
         if self.safety_guard:
             return self.safety_guard.validate(command, **params)
-        return True, ""
+        return True, "", None
     
     def execute(self, command: str, force: bool = False, **params) -> bool:
         """
@@ -170,10 +170,12 @@ class CommandExecutor:
 
             # Validate unless forced
             if not force:
-                is_safe, reason = self._validate(command, **params)
+                is_safe, reason, clamped_distance = self._validate(command, **params)
                 if not is_safe:
                     log.safety(f"Command rejected: {command} - {reason}")
                     return False
+                if clamped_distance is not None:
+                    params["distance"] = clamped_distance
 
             try:
                 log.command(f"Executing: {command}({params})")

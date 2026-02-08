@@ -430,6 +430,7 @@ def main():
 
                 # Stop demo recording for this mission
                 if recorder:
+                    time.sleep(1.0)  # Allow pending async broadcasts to flush
                     recorder.stop()
 
                 # Return to READY for the next mission

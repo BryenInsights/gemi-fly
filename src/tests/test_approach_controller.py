@@ -22,21 +22,21 @@ class TestApproachController:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.05,
-            relative_size=0.6,       # above completion_size (0.35)
+            relative_size=0.6,       # above completion_size (0.20)
             confidence=0.9
         )
         output = self.controller.compute(perception)
-        
+
         assert output.should_complete is True
         assert output.should_abort is False
         assert "target_reached" in output.reason
-    
+
     def test_completion_when_close_but_not_centered(self):
         """Controller should complete if target is close, even when off-center."""
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.4,   # off-center
-            relative_size=0.6,       # close enough (>= 0.35)
+            relative_size=0.6,       # close enough (>= 0.20)
             confidence=0.9
         )
         output = self.controller.compute(perception)
@@ -49,11 +49,11 @@ class TestApproachController:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.02,  # centered
-            relative_size=0.2,       # far away
+            relative_size=0.10,      # far away (below completion_size 0.20)
             confidence=0.9
         )
         output = self.controller.compute(perception)
-        
+
         assert output.should_complete is False
         assert output.forward_cm > 0  # should move forward
     
@@ -148,53 +148,46 @@ class TestApproachController:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.5,   # outside centering_threshold (0.3)
-            relative_size=0.3,
+            relative_size=0.10,      # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
-        
+
         assert output.forward_cm == 0
-    
+
     def test_forward_when_centered(self):
         """Controller should move forward when target is roughly centered."""
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.1,   # within centering_threshold
-            relative_size=0.2,       # not too close
+            relative_size=0.10,      # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
-        
+
         assert output.forward_cm > 0
     
     def test_forward_distance_decreases_as_closer(self):
-        """Forward distance should decrease across all three zones."""
+        """Forward distance should decrease as target gets closer (far vs medium zone)."""
         # Use separate controllers to isolate zone behavior (no EMA cross-contamination)
+        # Note: completion_size=0.20, so we test zones below that threshold
         perception_far = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            relative_size=0.10,  # far zone: raw=0.9*50=45 → clamped to 40
+            relative_size=0.05,  # far zone: raw=0.95*50=47.5 → clamped to 40
             confidence=0.8
         )
         perception_medium = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            relative_size=0.20,  # medium zone: raw=0.8*50=40 → clamped to 30
-            confidence=0.8
-        )
-        perception_close = TargetPerception(
-            target_visible=True,
-            horizontal_offset=0.0,
-            relative_size=0.30,  # close zone: raw=0.7*50=35 → clamped to 20
+            relative_size=0.18,  # medium zone: raw=0.82*50=41 → clamped to 30
             confidence=0.8
         )
 
         output_far = ApproachController(ControllerConfig()).compute(perception_far)
         output_medium = ApproachController(ControllerConfig()).compute(perception_medium)
-        output_close = ApproachController(ControllerConfig()).compute(perception_close)
 
         assert output_far.forward_cm > output_medium.forward_cm
-        assert output_medium.forward_cm > output_close.forward_cm
 
     def test_far_zone_caps_at_40cm(self):
         """Far zone (relative_size < 0.15) should cap forward at 40cm."""
@@ -224,19 +217,20 @@ class TestApproachController:
 
         assert output.forward_cm == 30
 
-    def test_close_zone_creeps_at_20cm(self):
-        """Close zone (relative_size >= 0.25) should cap forward at 20cm."""
+    def test_completion_at_size_boundary(self):
+        """Target at completion_size (0.20) should trigger completion, not forward movement."""
         controller = ApproachController(ControllerConfig())
 
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            relative_size=0.30,  # close zone: raw=0.7*50=35 → clamped to 20
+            relative_size=0.20,  # exactly at completion_size
             confidence=0.8
         )
         output = controller.compute(perception)
 
-        assert output.forward_cm == 20
+        assert output.should_complete is True
+        assert output.forward_cm == 0
     
     # --- Safety Tests ---
     
@@ -290,56 +284,55 @@ class TestEMASmoothing:
 
     def test_size_smoothing_prevents_regression(self):
         """EMA should smooth out size regression so zone doesn't jump back."""
-        # Step 1: size=0.25 (close zone)
+        # Step 1: size=0.18 (medium zone, below completion)
         p1 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.25, confidence=0.8
+            relative_size=0.18, confidence=0.8
         )
         self.controller.compute(p1)
-        assert self.controller.smoothed_size == 0.25
+        assert self.controller.smoothed_size == 0.18
 
-        # Step 2: size regresses to 0.20 — without smoothing this drops to medium zone
+        # Step 2: size regresses to 0.12 — without smoothing this drops to far zone
         p2 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.12, confidence=0.8
         )
         output = self.controller.compute(p2)
-        # Smoothed: 0.5*0.20 + 0.5*0.25 = 0.225, stays in medium/close boundary
-        assert self.controller.smoothed_size == pytest.approx(0.225)
-        # Crucially, smoothed_size > medium_zone_threshold (0.25)? No, 0.225 < 0.25
-        # But it's higher than raw 0.20, preventing a jump from close→far
-        assert self.controller.smoothed_size > 0.20
+        # Smoothed: 0.5*0.12 + 0.5*0.18 = 0.15, stays in medium zone boundary
+        assert self.controller.smoothed_size == pytest.approx(0.15)
+        # Crucially, smoothed_size > raw 0.12, preventing a jump from medium→far
+        assert self.controller.smoothed_size > 0.12
 
     def test_completion_with_smoothing(self):
         """Smoothed size should trigger completion correctly."""
-        # Step 1: size=0.30
+        # Step 1: size=0.15
         p1 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.30, confidence=0.8
+            relative_size=0.15, confidence=0.8
         )
         self.controller.compute(p1)
 
-        # Step 2: size=0.40 — smoothed = 0.5*0.40 + 0.5*0.30 = 0.35 = completion
+        # Step 2: size=0.25 — smoothed = 0.5*0.25 + 0.5*0.15 = 0.20 = completion
         p2 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.40, confidence=0.8
+            relative_size=0.25, confidence=0.8
         )
         output = self.controller.compute(p2)
         assert output.should_complete is True
 
     def test_completion_blocked_by_smoothing(self):
         """Raw size above threshold but smoothed below should NOT complete."""
-        # Step 1: size=0.20
+        # Step 1: size=0.10
         p1 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.10, confidence=0.8
         )
         self.controller.compute(p1)
 
-        # Step 2: size=0.36 — raw >= 0.35 but smoothed = 0.5*0.36 + 0.5*0.20 = 0.28
+        # Step 2: size=0.22 — raw >= 0.20 but smoothed = 0.5*0.22 + 0.5*0.10 = 0.16
         p2 = TargetPerception(
             target_visible=True, horizontal_offset=0.0,
-            relative_size=0.36, confidence=0.8
+            relative_size=0.22, confidence=0.8
         )
         output = self.controller.compute(p2)
         assert output.should_complete is False
@@ -349,7 +342,7 @@ class TestEMASmoothing:
         # Step 1: offset=0.1 (centered)
         p1 = TargetPerception(
             target_visible=True, horizontal_offset=0.1,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.10, confidence=0.8
         )
         self.controller.compute(p1)
 
@@ -357,7 +350,7 @@ class TestEMASmoothing:
         # Smoothed offset = 0.5*0.35 + 0.5*0.1 = 0.225 (below 0.3)
         p2 = TargetPerception(
             target_visible=True, horizontal_offset=0.35,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.10, confidence=0.8
         )
         output = self.controller.compute(p2)
         # Smoothed offset 0.225 < 0.3 so forward should be allowed
@@ -368,14 +361,14 @@ class TestEMASmoothing:
         # Step 1: offset=0.5
         p1 = TargetPerception(
             target_visible=True, horizontal_offset=0.5,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.10, confidence=0.8
         )
         self.controller.compute(p1)
 
         # Step 2: offset=0.5 — smoothed = 0.5*0.5 + 0.5*0.5 = 0.5
         p2 = TargetPerception(
             target_visible=True, horizontal_offset=0.5,
-            relative_size=0.20, confidence=0.8
+            relative_size=0.10, confidence=0.8
         )
         output = self.controller.compute(p2)
         assert output.forward_cm == 0
@@ -432,8 +425,8 @@ class TestVerticalCorrection:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=0.5,  # target above center -> raw=25cm
-            relative_size=0.2,
+            vertical_offset=0.5,  # target above center -> raw=20cm
+            relative_size=0.10,   # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -445,8 +438,8 @@ class TestVerticalCorrection:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=-0.5,  # target below center -> raw=-25cm
-            relative_size=0.2,
+            vertical_offset=-0.5,  # target below center -> raw=-20cm
+            relative_size=0.10,    # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -454,12 +447,12 @@ class TestVerticalCorrection:
         assert output.vertical_cm < 0
 
     def test_deadband_ignores_small_offsets(self):
-        """Offsets within vertical_deadband (0.15) should produce no correction."""
+        """Offsets within vertical_deadband (0.06) should produce no correction."""
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=0.1,  # within deadband
-            relative_size=0.2,
+            vertical_offset=0.05,  # within deadband (0.06)
+            relative_size=0.10,    # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -467,13 +460,13 @@ class TestVerticalCorrection:
         assert output.vertical_cm == 0
 
     def test_skip_threshold_ignores_small_raw(self):
-        """Raw values below skip_vertical_threshold (15cm) should be skipped."""
-        # offset=0.2 -> raw=10cm, above deadband but below skip threshold
+        """Raw values below skip_vertical_threshold (5cm) should be skipped."""
+        # offset=0.1 -> raw = 0.1 * 40 = 4cm, above deadband (0.06) but below skip threshold (5cm)
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=0.2,  # raw = 0.2 * 50 = 10cm < 15cm threshold
-            relative_size=0.2,
+            vertical_offset=0.1,  # raw = 0.1 * 40 = 4cm < 5cm threshold
+            relative_size=0.10,   # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -482,30 +475,30 @@ class TestVerticalCorrection:
 
     def test_fires_at_skip_threshold(self):
         """Offset that produces raw >= skip threshold should fire."""
-        # offset=0.4 -> raw=16cm (Kp=40), above skip threshold (15cm)
+        # offset=0.2 -> raw = 0.2 * 40 = 8cm, above skip threshold (5cm)
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=0.4,  # raw = 0.4 * 40 = 16cm >= 15cm threshold
-            relative_size=0.2,
+            vertical_offset=0.2,  # raw = 0.2 * 40 = 8cm >= 5cm threshold
+            relative_size=0.10,   # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
 
-        assert output.vertical_cm == 20  # raw 16cm clamped up to min_vertical=20
+        assert output.vertical_cm == 20  # raw 8cm clamped up to min_vertical=20
 
     def test_max_clamping(self):
-        """Vertical correction should never exceed max_vertical (25cm)."""
+        """Vertical correction should never exceed max_vertical (30cm)."""
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.0,
-            vertical_offset=0.8,  # raw = 0.8 * 40 = 32cm > 25cm max
-            relative_size=0.2,
+            vertical_offset=0.8,  # raw = 0.8 * 40 = 32cm > 30cm max
+            relative_size=0.10,   # below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
 
-        assert abs(output.vertical_cm) <= 25
+        assert abs(output.vertical_cm) <= 30
 
     def test_vertical_alongside_rotation(self):
         """Vertical correction should fire independently alongside rotation."""
@@ -557,7 +550,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.5,   # raw lateral = 0.5 * 50 = 25cm
-            relative_size=0.20,      # >= strafe_zone_threshold (0.15)
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -570,7 +563,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=-0.5,  # raw lateral = -25cm
-            relative_size=0.20,
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -596,7 +589,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.05,  # within deadband (0.08)
-            relative_size=0.20,
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -610,7 +603,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.2,
-            relative_size=0.20,
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -624,7 +617,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.3,
-            relative_size=0.20,
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -637,7 +630,7 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.8,
-            relative_size=0.20,
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)
@@ -649,8 +642,8 @@ class TestLateralStrafe:
         perception = TargetPerception(
             target_visible=True,
             horizontal_offset=0.5,   # triggers strafe (medium zone)
-            vertical_offset=0.5,     # triggers vertical (raw=25cm)
-            relative_size=0.20,
+            vertical_offset=0.5,     # triggers vertical (raw=20cm)
+            relative_size=0.16,      # >= strafe_zone_threshold (0.15), below completion_size (0.20)
             confidence=0.8
         )
         output = self.controller.compute(perception)

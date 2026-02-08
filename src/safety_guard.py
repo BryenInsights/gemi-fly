@@ -75,64 +75,72 @@ class SafetyGuard:
         self._is_connected = False
         log.warning("SafetyGuard: Connection marked as lost")
     
-    def validate(self, command: str, **params) -> Tuple[bool, str]:
+    def validate(self, command: str, **params) -> Tuple[bool, str, Optional[int]]:
         """
         Validate a command before execution.
-        
+
         Args:
             command: Command name (e.g., "move_forward", "rotate_cw")
             **params: Command parameters
-            
+
         Returns:
-            Tuple of (is_safe, reason_if_not_safe)
+            Tuple of (is_safe, reason_if_not_safe, clamped_distance_or_None)
+            Third element is only set when the distance was clamped for safety.
         """
         telemetry = self.get_telemetry()
-        
+
         # Check battery
         battery = telemetry.get("battery", 100)
         if battery < self.config.MIN_BATTERY:
-            return False, f"Battery too low: {battery}% (min: {self.config.MIN_BATTERY}%)"
-        
+            return False, f"Battery too low: {battery}% (min: {self.config.MIN_BATTERY}%)", None
+
         # Check temperature
         temp = telemetry.get("temp_high", 0)
         if temp > self.config.MAX_TEMP:
-            return False, f"Temperature too high: {temp}°C (max: {self.config.MAX_TEMP}°C)"
-        
+            return False, f"Temperature too high: {temp}°C (max: {self.config.MAX_TEMP}°C)", None
+
         # Validate specific commands
         if command.startswith("move_"):
             return self._validate_move(command, telemetry, **params)
         elif command.startswith("rotate_"):
-            return self._validate_rotate(**params)
+            safe, reason = self._validate_rotate(**params)
+            return safe, reason, None
         elif command == "takeoff":
-            return self._validate_takeoff(telemetry)
-        
+            safe, reason = self._validate_takeoff(telemetry)
+            return safe, reason, None
+
         # Default: allow
-        return True, ""
+        return True, "", None
     
-    def _validate_move(self, command: str, telemetry: dict, distance: int = None, **_) -> Tuple[bool, str]:
-        """Validate a movement command."""
+    def _validate_move(self, command: str, telemetry: dict, distance: int = None, **_) -> Tuple[bool, str, Optional[int]]:
+        """Validate a movement command, clamping descent distance when possible."""
         distance = distance or self.config.MIN_MOVE_DISTANCE
-        
+
         # Check distance bounds
         if distance < self.config.MIN_MOVE_DISTANCE:
-            return False, f"Distance too small: {distance}cm (min: {self.config.MIN_MOVE_DISTANCE}cm)"
+            return False, f"Distance too small: {distance}cm (min: {self.config.MIN_MOVE_DISTANCE}cm)", None
         if distance > self.config.MAX_MOVE_DISTANCE:
-            return False, f"Distance too large: {distance}cm (max: {self.config.MAX_MOVE_DISTANCE}cm)"
-        
+            return False, f"Distance too large: {distance}cm (max: {self.config.MAX_MOVE_DISTANCE}cm)", None
+
         # Check altitude for up/down moves
         height = telemetry.get("height", 50)
-        
+
         if command == "move_up":
             new_height = height + distance
             if new_height > self.config.MAX_ALTITUDE:
-                return False, f"Would exceed max altitude: {new_height}cm (max: {self.config.MAX_ALTITUDE}cm)"
-                
+                return False, f"Would exceed max altitude: {new_height}cm (max: {self.config.MAX_ALTITUDE}cm)", None
+
         elif command == "move_down":
             new_height = height - distance
             if new_height < self.config.MIN_ALTITUDE:
-                return False, f"Would go below min altitude: {new_height}cm (min: {self.config.MIN_ALTITUDE}cm)"
-        
-        return True, ""
+                # Clamp to maximum safe descent instead of rejecting
+                max_descent = height - self.config.MIN_ALTITUDE
+                if max_descent >= self.config.MIN_MOVE_DISTANCE:
+                    log.safety(f"Clamping descent from {distance}cm to {max_descent}cm (height={height}, min_alt={self.config.MIN_ALTITUDE})")
+                    return True, "", max_descent
+                return False, f"Cannot descend: height={height}cm, min_altitude={self.config.MIN_ALTITUDE}cm", None
+
+        return True, "", None
     
     def _validate_rotate(self, angle: int = None, **_) -> Tuple[bool, str]:
         """Validate a rotation command."""

@@ -29,6 +29,7 @@ command_callback: Optional[Callable] = None  # Callback for handling commands
 # Demo mode state
 demo_mode: bool = False
 demo_player = None  # Optional DemoPlayer instance
+demo_recordings: list[dict] = []  # Available demo recordings [{id, label, path}]
 
 
 def get_broadcaster() -> Optional[DashboardBroadcaster]:
@@ -56,6 +57,15 @@ def set_demo_mode(player):
     demo_mode = True
     demo_player = player
     log.info("Demo mode enabled")
+
+
+def set_demo_recordings(recordings: list[dict], initial_player):
+    """Enable demo mode with multiple available recordings."""
+    global demo_mode, demo_player, demo_recordings
+    demo_mode = True
+    demo_player = initial_player
+    demo_recordings = recordings
+    log.info(f"Demo mode enabled with {len(recordings)} recording(s)")
 
 
 async def frame_streaming_task():
@@ -180,6 +190,27 @@ async def demo_info():
     if not demo_mode or not demo_player:
         return {"demo_mode": False}
 
+    # Multi-demo response
+    if demo_recordings:
+        demos = []
+        for rec in demo_recordings:
+            meta = _read_recording_metadata(rec["path"])
+            demos.append({
+                "id": rec["id"],
+                "label": rec["label"],
+                "target": meta.get("target", ""),
+                "duration_sec": meta.get("duration_sec", 0),
+            })
+        return {
+            "demo_mode": True,
+            "demos": demos,
+            # Backward-compat fields from first demo
+            "target": demos[0]["target"] if demos else "",
+            "mode": "exploration",
+            "duration_sec": demos[0]["duration_sec"] if demos else 0,
+        }
+
+    # Single-demo fallback
     meta = demo_player.metadata
     return {
         "demo_mode": True,
@@ -187,6 +218,21 @@ async def demo_info():
         "mode": meta.get("mode", ""),
         "duration_sec": meta.get("duration_sec", 0),
     }
+
+
+def _read_recording_metadata(path: Path) -> dict:
+    """Read metadata header from a recording file."""
+    import gzip
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            first_line = f.readline()
+            if first_line:
+                data = json.loads(first_line)
+                if data.get("_meta"):
+                    return data
+    except Exception:
+        pass
+    return {}
 
 
 @app.websocket("/ws")
@@ -258,13 +304,27 @@ async def handle_command(action: str, message: dict):
 
 async def handle_demo_command(action: str, message: dict):
     """Handle commands in demo mode by controlling the DemoPlayer."""
+    global demo_player
+
     if not demo_player or not broadcaster:
         return
 
     if action == "start":
+        # Stop current playback if running
         if demo_player.is_playing:
-            log.warning("Demo playback already in progress")
-            return
+            demo_player.stop()
+            await asyncio.sleep(0.1)
+
+        # Find requested recording (if multi-demo)
+        demo_id = message.get("demo_id", "")
+        if demo_recordings:
+            recording = next((r for r in demo_recordings if r["id"] == demo_id), None)
+            if not recording:
+                recording = demo_recordings[0]
+
+            from src.web.demo_player import DemoPlayer
+            demo_player = DemoPlayer(recording["path"], connection_manager)
+
         asyncio.create_task(demo_player.play())
 
     elif action == "skip_phase":

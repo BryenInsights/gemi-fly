@@ -124,6 +124,7 @@ class TelloDashboard {
         this.btnSkipPhase = document.getElementById('btnSkipPhase');
         this.skipPhaseLabel = document.getElementById('skipPhaseLabel');
         this.targetInput = document.getElementById('targetInput');
+        this.demoSelect = document.getElementById('demoSelect');
 
         // Perception
         this.percTarget = document.getElementById('percTarget');
@@ -167,6 +168,15 @@ class TelloDashboard {
         this.btnLand.addEventListener('click', () => this.sendCommand('land'));
         this.btnEmergency.addEventListener('click', () => this.sendCommand('emergency_land'));
         this.btnSkipPhase.addEventListener('click', () => this.sendCommand('skip_phase'));
+
+        if (this.demoSelect) {
+            this.demoSelect.addEventListener('change', () => {
+                const selected = this.demoSelect.selectedOptions[0];
+                if (selected && selected.dataset.target) {
+                    this.targetInput.value = selected.dataset.target;
+                }
+            });
+        }
     }
 
     connect() {
@@ -556,6 +566,12 @@ class TelloDashboard {
             }
         }
 
+        // Demo mode controls state
+        if (this.isDemo && this.demoSelect) {
+            const isPlaying = data.state === 'EXECUTING' || data.state === 'TAKEOFF';
+            this.demoSelect.disabled = isPlaying;
+        }
+
         // Skip button state (demo mode only)
         if (this.isDemo && this.btnSkipPhase) {
             const isPlaying = data.state === 'EXECUTING' || data.state === 'TAKEOFF';
@@ -792,11 +808,30 @@ class TelloDashboard {
             .then(info => {
                 if (!info.demo_mode) return;
                 this.showDemoBadge();
-                if (info.target) {
-                    this.targetInput.value = info.target;
-                }
-                this.targetInput.disabled = true;
                 this.isDemo = true;
+
+                // Populate demo selector
+                if (info.demos && info.demos.length > 0 && this.demoSelect) {
+                    info.demos.forEach(demo => {
+                        const opt = document.createElement('option');
+                        opt.value = demo.id;
+                        opt.textContent = demo.label;
+                        opt.dataset.target = demo.target;
+                        this.demoSelect.appendChild(opt);
+                    });
+                    // Show select, hide text input
+                    this.demoSelect.style.display = '';
+                    this.targetInput.style.display = 'none';
+                    // Update label
+                    const label = document.querySelector('.target-input label');
+                    if (label) label.textContent = 'Select Demo';
+                    // Set target from first option
+                    this.targetInput.value = info.demos[0].target;
+                } else if (info.target) {
+                    this.targetInput.value = info.target;
+                    this.targetInput.disabled = true;
+                }
+
                 if (this.btnSkipPhase) {
                     this.btnSkipPhase.style.display = '';
                 }
@@ -859,6 +894,10 @@ class TelloDashboard {
             target: this.targetInput.value,
             mode: 'exploration'
         };
+        // Include selected demo ID if in demo mode
+        if (this.isDemo && this.demoSelect && this.demoSelect.value) {
+            message.demo_id = this.demoSelect.value;
+        }
 
         this.ws.send(JSON.stringify(message));
         this.log(`Command sent: ${action}`, 'COMMAND');

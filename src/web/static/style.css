@@ -686,6 +686,30 @@ body {
     box-shadow: 0 0 0 3px var(--accent-primary-soft);
 }
 
+.target-input select {
+    flex: 1;
+    padding: 6px 10px;
+    background-color: var(--bg-inset);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    transition: border-color 0.2s var(--ease-out);
+    cursor: pointer;
+}
+
+.target-input select:focus {
+    outline: none;
+    border-color: var(--accent-primary);
+    box-shadow: 0 0 0 3px var(--accent-primary-soft);
+}
+
+.target-input select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
 
 /* ── Info Panels ─────────────────────────────────────────── */
 

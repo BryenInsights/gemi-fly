@@ -38,7 +38,7 @@ class ControllerConfig:
     close_zone_max: int = 20        # creep at minimum step
     
     # Completion criteria (code-controlled, not LLM)
-    completion_size: float = 0.35   # relative_size >= this means "close enough"
+    completion_size: float = 0.20   # relative_size >= this means "close enough" (small targets never reach 0.35)
     
     # Safety thresholds
     confidence_threshold: float = 0.4  # ignore perceptions below this confidence
@@ -49,10 +49,10 @@ class ControllerConfig:
 
     # Vertical control
     Kp_vertical: float = 40.0          # cm per unit offset (reduced from 50 — less aggressive per-step correction)
-    vertical_deadband: float = 0.15    # ignore small vertical offsets (noisier than horizontal)
+    vertical_deadband: float = 0.06    # lowered from 0.15 — offsets of 0.07-0.11 are real corrections that accumulate
     min_vertical: int = 20             # Tello SDK minimum move distance
-    max_vertical: int = 25             # reduced from 30 — cap individual moves
-    skip_vertical_threshold: float = 15.0  # skip if raw < this (don't clamp tiny corrections up to 20cm)
+    max_vertical: int = 30             # allow slightly larger corrections per step to catch up faster
+    skip_vertical_threshold: float = 5.0  # lowered from 15 — raw corrections of 8-10cm were being discarded
 
     # Lateral (strafe) control — used instead of rotation when close to target
     Kp_lateral: float = 50.0              # cm per unit offset (same scale as vertical)

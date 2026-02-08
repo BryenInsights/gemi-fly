@@ -27,7 +27,7 @@ class SafetyConfig:
     """Safety thresholds for autonomous flight."""
     MIN_BATTERY: int = 20  # Minimum battery % to start/continue mission
     MAX_ALTITUDE: int = 200  # Maximum altitude in cm
-    MIN_ALTITUDE: int = 30  # Minimum altitude in cm
+    MIN_ALTITUDE: int = 0  # Tello has built-in ground protection; ToF gives misleading reads over objects
     MAX_MOVE_DISTANCE: int = 200  # Maximum single move in cm
     MIN_MOVE_DISTANCE: int = 20  # Minimum single move in cm (Tello SDK limit)
     MAX_ROTATION_ANGLE: int = 360  # Maximum rotation in degrees

@@ -6,7 +6,7 @@ a physical drone or GEMINI_API_KEY.
 Usage:
     python -m src.demo_main [path/to/recording.jsonl.gz]
 
-Defaults to demo_recordings/default_demo.jsonl.gz if no path is given.
+Defaults to built-in demo recordings if no path is given.
 Then open http://localhost:8000 in a browser and click Start.
 """
 
@@ -17,31 +17,47 @@ from src.logger import get_logger
 
 log = get_logger("gemini-fly-demo")
 
-DEFAULT_RECORDING = Path("demo_recordings/default_demo.jsonl.gz")
+DEMOS = [
+    {
+        "id": "box",
+        "label": "Smallest box on the table",
+        "path": Path("demo_recordings/default_demo.jsonl.gz"),
+    },
+    {
+        "id": "bicycle",
+        "label": "Blue bicycle's rear cassette",
+        "path": Path("demo_recordings/bicycle_demo.jsonl.gz"),
+    },
+]
 
 
 def main():
     """Main entry point for demo mode."""
-    # Determine recording path
+    # If a specific recording path is given, use single-demo mode
     if len(sys.argv) > 1:
         recording_path = Path(sys.argv[1])
+        if not recording_path.exists():
+            log.error(f"Recording file not found: {recording_path}")
+            log.error("Usage: python -m src.demo_main [path/to/recording.jsonl.gz]")
+            sys.exit(1)
+        available_demos = [{"id": "custom", "label": recording_path.stem, "path": recording_path}]
     else:
-        recording_path = DEFAULT_RECORDING
+        available_demos = [d for d in DEMOS if d["path"].exists()]
+        for d in DEMOS:
+            if not d["path"].exists():
+                log.warning(f"Demo recording not found (skipping): {d['path']}")
 
-    if not recording_path.exists():
-        log.error(f"Recording file not found: {recording_path}")
-        log.error("Usage: python -m src.demo_main [path/to/recording.jsonl.gz]")
+    if not available_demos:
+        log.error("No demo recordings found")
         sys.exit(1)
 
-    log.info(f"Loading demo recording: {recording_path}")
+    for d in available_demos:
+        log.info(f"Available demo: [{d['id']}] {d['label']} ({d['path']})")
 
     # Import after path validation so missing dependencies fail clearly
     from src.web.demo_player import DemoPlayer
-    from src.web.server import app, set_demo_mode, connection_manager
+    from src.web.server import app, set_demo_recordings
 
-    # Create player (connection_manager is set during lifespan, so we
-    # pass a lazy reference via set_demo_mode and wire it up in lifespan)
-    # We need to set demo_mode BEFORE the app starts so lifespan skips frame_streaming_task
     import src.web.server as server_module
     server_module.demo_mode = True
 
@@ -62,9 +78,9 @@ def main():
         while server_module.connection_manager is None:
             await asyncio.sleep(0.1)
 
-        # Now create the player with the initialized connection_manager
-        player = DemoPlayer(recording_path, server_module.connection_manager)
-        set_demo_mode(player)
+        # Create initial player for the first available demo
+        player = DemoPlayer(available_demos[0]["path"], server_module.connection_manager)
+        set_demo_recordings(available_demos, player)
 
         meta = player.metadata
         log.info(

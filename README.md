@@ -4,7 +4,7 @@
 
 An AI-driven autonomous drone inspection system powered by **Google Gemini 3**. The drone explores environments, locates targets, and generates visual inspection reports — all controlled by multimodal AI reasoning over live video.
 
-Built for the **Gemini 3 API Hackathon**.
+Built for the **Gemini 3 Hackathon**.
 
 <p align="center">
   <img src="docs/dashboard-demo.gif" alt="Web Dashboard Demo" width="600"/>
@@ -14,7 +14,12 @@ Built for the **Gemini 3 API Hackathon**.
 <p align="center">
   <img src="docs/drone-demo.gif" alt="Drone in Action" width="600"/>
   <br/><em>The drone autonomously approaching a bicycle cassette target</em>
+  <br/>📹 <a href="https://youtu.be/FdGB6v5y_Dc">Full video: Box demo</a> | <a href="https://youtu.be/RhAK4KEBWkw">Full video: Bicycle demo</a>
 </p>
+
+## 🎬 Pitch Video
+
+[![Watch the Pitch](https://img.youtube.com/vi/X9QAawi8dws/maxresdefault.jpg)](https://youtu.be/X9QAawi8dws)
 
 ## Gemini 3 Features Used
 
@@ -105,6 +110,8 @@ Open http://localhost:8000, pick a demo (box on a table or bicycle cassette), an
 
 ### Live Flight
 
+> **Note:** Live flights require an **Ethernet connection** for internet access, since the computer's Wi-Fi is used to connect to the Tello drone.
+
 ```bash
 python -m src.web_main
 ```
@@ -165,6 +172,17 @@ demo_recordings/            # Pre-recorded demo missions (Git LFS)
 ## Safety
 
 The `SafetyGuard` validates every command against battery level (min 20%), temperature (max 80°C), altitude bounds (30–200 cm), and movement limits (20–200 cm). Signal handlers (SIGTERM, SIGHUP) trigger emergency landing on process termination. A heartbeat mechanism keeps the drone alive during long Gemini API calls.
+
+## Third-Party Integrations
+
+This project uses the following third-party libraries:
+
+| Integration | Purpose | License |
+|-------------|---------|---------|
+| [djitellopy](https://github.com/damiafuentes/DJITelloPy) | Drone SDK for DJI Tello communication | MIT |
+| [FastAPI](https://fastapi.tiangolo.com/) | Web server & WebSocket | MIT |
+| [OpenCV](https://opencv.org/) | Frame capture & processing | Apache 2.0 |
+| [Pydantic](https://docs.pydantic.dev/) | Structured output validation | MIT |
 
 ## License
 
